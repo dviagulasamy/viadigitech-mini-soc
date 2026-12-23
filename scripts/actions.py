@@ -69,7 +69,7 @@ if _limiter_ok:
 ACTIONS_KEY   = os.environ.get("SOC_ACTIONS_KEY", "")
 DASHBOARD_PWD = os.environ.get("SOC_DASHBOARD_PWD", "")  # Mot de passe mire de connexion (distinct de la clé API)
 OLLAMA_URL   = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = "qwen2.5:3b"
+OLLAMA_MODEL = "qwen3.5:2b"
 IP_RE        = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
 # ─────────────────────────────────────────
@@ -226,7 +226,7 @@ Maximum 150 mots."""
     try:
         r = requests.post(
             OLLAMA_URL,
-            json={"model": OLLAMA_MODEL, "prompt": full_prompt, "stream": False},
+            json={"model": OLLAMA_MODEL, "prompt": full_prompt, "stream": False, "think": False},
             timeout=120
         )
         response = r.json().get("response", "").strip()

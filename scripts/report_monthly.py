@@ -30,7 +30,7 @@ MAIL_FROM      = os.environ.get("SOC_MAIL_FROM", "secops@yourdomain.com")
 MAIL_TO        = os.environ.get("SOC_MAIL_TO", "admin@yourdomain.com").split(",")
 DASHBOARD_URL  = "http://graph.viadigitech.com/soc/"
 OLLAMA_URL     = "http://localhost:11434/api/generate"
-OLLAMA_MODEL   = "qwen2.5:3b"
+OLLAMA_MODEL   = "qwen3.5:2b"
 OLLAMA_TIMEOUT = 300
 AUTH_LOG       = "/var/log/auth.log"
 AUDIT_LOG      = "/home/ubuntu/secops/audit_actions.csv"
@@ -305,7 +305,7 @@ def chart_top_ips(failed_ips, n=10):
 def ollama_query(prompt, timeout=OLLAMA_TIMEOUT):
     try:
         resp = requests.post(OLLAMA_URL,
-            json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False},
+            json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "think": False},
             timeout=timeout)
         resp.raise_for_status()
         return resp.json().get("response", "").strip()

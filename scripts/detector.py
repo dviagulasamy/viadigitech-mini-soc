@@ -59,6 +59,8 @@ DIGEST_BUFFER_FILE     = "/home/ubuntu/secops/mail_digest_buffer.json"
 TELEGRAM_DIGEST_FILE   = "/home/ubuntu/secops/telegram_digest_buffer.json"
 THRESHOLD_ALERT_FILE   = "/tmp/soc_threshold_alert.json"
 WINDOW_MIN       = 15   # fenêtre d'analyse en minutes
+SYSTEM_REALERT_MIN = 360  # CPU / RAM / disque : au plus une alerte toutes les 6 h
+ALERT_HISTORY_FILE = "/home/ubuntu/secops/alert_history.jsonl"  # lu par le dashboard
 
 # Mode : "dryrun" = mail de confirmation, "auto" = ban immédiat
 AUTO_BAN_MODE    = "auto"
@@ -68,7 +70,7 @@ AUTO_BAN_SCORE   = 80    # score AbuseIPDB minimum pour ban auto
 SEUILS = {
     "ssh_fails":    20,    # tentatives SSH en 15 min
     "new_bans":      8,    # nouveaux bans Fail2Ban en 15 min (relevé: trop bruyant à 5)
-    "cpu_percent":  90,    # CPU %
+    "cpu_percent":  90,    # charge moyenne 15 min, en % des cœurs
     "ram_percent":  90,    # RAM %
     "disk_percent": 90,    # Disque %
 }
@@ -180,6 +182,8 @@ def get_system():
         "cpu":  psutil.cpu_percent(interval=1),
         "ram":  psutil.virtual_memory().percent,
         "disk": psutil.disk_usage("/").percent,
+        "load15": os.getloadavg()[2],
+        "cpu_15min": os.getloadavg()[2] / (os.cpu_count() or 1) * 100,
     }
 
 def get_ssh_fails(since_minutes):
@@ -326,9 +330,20 @@ def update_threat_patterns(ip, action, score):
     except Exception as e:
         print(f"[Patterns] Erreur écriture: {e}")
 
+# Schéma imposé au modèle : seules ces valeurs sont comprises par enrich_and_act
+DECISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action":  {"type": "string", "enum": ["BAN", "SURVEILLE", "IGNORE"]},
+        "raison":  {"type": "string"},
+        "urgence": {"type": "string", "enum": ["haute", "moyenne", "faible"]},
+    },
+    "required": ["action", "raison", "urgence"],
+}
+
 def ollama_decide(ip, attempts, info):
     """
-    Interroge qwen2.5:3b pour une décision sur une IP en zone grise (score 40-79%).
+    Interroge qwen3.5:2b pour une décision sur une IP en zone grise (score 40-79%).
     Retourne {"action": "BAN"|"SURVEILLE"|"IGNORE", "raison": "...", "urgence": "..."}
     """
     patterns = load_threat_patterns()
@@ -351,19 +366,23 @@ def ollama_decide(ip, attempts, info):
         f"- Nœud TOR: {info['isTor']}\n"
         f"- Signalements totaux: {info['reports']}{history_ctx}\n"
         f"Format: {{\"action\": \"BAN\" ou \"SURVEILLE\" ou \"IGNORE\", "
-        f"\"raison\": \"une phrase\", \"urgence\": \"haute\" ou \"moyenne\" ou \"faible\"}}"
+        f"\"raison\": \"une phrase en français\", \"urgence\": \"haute\" ou \"moyenne\" ou \"faible\"}}"
     )
     try:
         r = requests.post(
             "http://localhost:11434/api/generate",
-            json={"model": "qwen2.5:3b", "prompt": prompt, "stream": False},
+            json={"model": "qwen3.5:2b", "prompt": prompt, "stream": False, "think": False,
+                  "format": DECISION_SCHEMA, "options": {"temperature": 0, "num_predict": 120}},
             timeout=90
         )
         response = r.json().get("response", "").strip()
         # Extraire le JSON même si du texte parasite l'entoure
         start, end = response.find("{"), response.rfind("}") + 1
         if start >= 0 and end > start:
-            return json.loads(response[start:end])
+            decision = json.loads(response[start:end])
+            if decision.get("action") in ("BAN", "SURVEILLE", "IGNORE"):
+                return decision
+            print(f"[Ollama] Action inattendue pour {ip} : {decision.get('action')!r}")
     except Exception as e:
         print(f"[Ollama] Erreur pour {ip}: {e}")
     return {"action": "SURVEILLE", "raison": "Décision Ollama indisponible", "urgence": "faible"}
@@ -559,7 +578,7 @@ def enrich_and_act(top_ips):
                 print(f"[Ollama] Zone grise {ip} — report.py actif, décision différée")
                 decision = {"action": "SURVEILLE", "raison": "Décision différée (report.py actif)", "urgence": "faible"}
             else:
-                print(f"[Ollama] Zone grise {ip} (composite {composite}%) — consultation qwen2.5:3b...")
+                print(f"[Ollama] Zone grise {ip} (composite {composite}%) — consultation qwen3.5:2b...")
                 decision = ollama_decide(ip, attempts, info)
             ollama_action  = decision.get("action", "SURVEILLE")
             ollama_raison  = decision.get("raison", "")
@@ -606,6 +625,21 @@ def already_alerted(key, minutes=30):
                 except:
                     pass
     return False
+
+def record_alert_history(alertes):
+    """Journalise les alertes déclenchées pour le dashboard (500 dernières)."""
+    try:
+        lines = []
+        if os.path.exists(ALERT_HISTORY_FILE):
+            with open(ALERT_HISTORY_FILE) as f:
+                lines = f.readlines()
+        ts = datetime.now().isoformat(timespec="seconds")
+        for a in alertes:
+            lines.append(json.dumps({"ts": ts, "niveau": a.get("niveau", ""), "message": a.get("message", "")}, ensure_ascii=False) + "\n")
+        with open(ALERT_HISTORY_FILE, "w") as f:
+            f.writelines(lines[-500:])
+    except Exception as e:
+        print(f"[Historique] Écriture impossible : {e}")
 
 def mark_alerted(key):
     lines = []
@@ -743,6 +777,9 @@ def dispatch_alert_emails(alertes, mail_cfg, sys_metrics, ssh_fails, top_ips, ne
 
     if is_report_running():
         print(f"{len(routine_alerts)} alerte(s) → report.py actif, analyse IA ignorée (contention CPU)")
+        ai_analysis = None
+    elif all("cpu" in a.get("message", "").lower() for a in routine_alerts):
+        # Ollama saturerait un CPU déjà chargé : synthèse déterministe
         ai_analysis = None
     else:
         ai_analysis = ollama_alert_analysis(routine_alerts, sys_metrics, ssh_fails, new_bans, actions)
@@ -936,7 +973,7 @@ Maximum 100 mots. Pas de formule de politesse."""
     try:
         r = requests.post(
             "http://localhost:11434/api/generate",
-            json={"model": "qwen2.5:3b", "prompt": prompt, "stream": False},
+            json={"model": "qwen3.5:2b", "prompt": prompt, "stream": False, "think": False},
             timeout=120
         )
         return r.json().get("response", "").strip()
@@ -1030,7 +1067,7 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
                 audit_rows += f"<tr><td style='padding:5px;border:1px solid #e2e8f0;color:#475569;font-size:11px'>{html_escape(ts)}</td><td style='padding:5px;border:1px solid #e2e8f0;font-family:monospace;font-size:11px;color:#172033'>{html_escape(parts[1])}</td><td style='padding:5px;border:1px solid #e2e8f0;font-size:11px;color:#172033'>{html_escape(parts[2])}</td><td style='padding:5px;border:1px solid #e2e8f0;font-size:11px;color:#172033'>{html_escape(parts[3])}%</td></tr>"
 
     # AI output is advisory only; deterministic summary is always available.
-    summary_label = "Analyse IA consultative · qwen2.5:3b" if ai_analysis else "Synthèse déterministe"
+    summary_label = "Analyse IA consultative · qwen3.5:2b" if ai_analysis else "Synthèse déterministe"
     summary_text = ai_analysis or deterministic_alert_summary(alertes, sys_metrics, ssh_fails, new_bans)
     summary_formatted = html_escape(str(summary_text)).replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
     ai_html = f"""<div class="card" style="border-left:3px solid #14b8a6">
@@ -1135,15 +1172,16 @@ def main():
         alertes.append({"niveau": "CRITIQUE", "message": f"{len(new_bans)} nouvelles IPs bannies en {WINDOW_MIN} min"})
         mark_alerted("new_bans")
 
-    if sys_metrics["cpu"] >= SEUILS["cpu_percent"] and not already_alerted("cpu"):
-        alertes.append({"niveau": "AVERTISSEMENT", "message": f"CPU à {sys_metrics['cpu']:.1f}%"})
+    # Charge moyenne 15 min : une mesure instantanée capte le pic de démarrage des crons SOC
+    if sys_metrics["cpu_15min"] >= SEUILS["cpu_percent"] and not already_alerted("cpu", SYSTEM_REALERT_MIN):
+        alertes.append({"niveau": "AVERTISSEMENT", "message": f"Charge CPU élevée sur 15 min : {sys_metrics['cpu_15min']:.0f}% (load {sys_metrics['load15']:.2f})"})
         mark_alerted("cpu")
 
-    if sys_metrics["ram"] >= SEUILS["ram_percent"] and not already_alerted("ram"):
+    if sys_metrics["ram"] >= SEUILS["ram_percent"] and not already_alerted("ram", SYSTEM_REALERT_MIN):
         alertes.append({"niveau": "AVERTISSEMENT", "message": f"RAM à {sys_metrics['ram']:.1f}%"})
         mark_alerted("ram")
 
-    if sys_metrics["disk"] >= SEUILS["disk_percent"] and not already_alerted("disk"):
+    if sys_metrics["disk"] >= SEUILS["disk_percent"] and not already_alerted("disk", SYSTEM_REALERT_MIN):
         alertes.append({"niveau": "CRITIQUE", "message": f"Disque à {sys_metrics['disk']:.1f}% — intervention requise"})
         mark_alerted("disk")
 
@@ -1165,6 +1203,7 @@ def main():
                 })
 
     if alertes:
+        record_alert_history(alertes)
         # Filtre notif_level depuis soc_config.json
         notif_level = "all"
         mail_cfg = load_mail_config()
@@ -1206,7 +1245,7 @@ def main():
         mail_cfg = load_mail_config()
         if mail_cfg.get("mail_mode") == "digest":
             flush_digest_if_ready(mail_cfg, sys_metrics, ssh_fails, top_ips, new_bans)
-        print(f"[{now:%H:%M:%S}] Aucune alerte. CPU:{sys_metrics['cpu']:.1f}% RAM:{sys_metrics['ram']:.1f}% Disk:{sys_metrics['disk']:.1f}% SSH:{ssh_fails} Bans:{len(new_bans)}")
+        print(f"[{now:%H:%M:%S}] Aucune alerte. CPU:{sys_metrics['cpu']:.1f}% CPU15m:{sys_metrics['cpu_15min']:.0f}% RAM:{sys_metrics['ram']:.1f}% Disk:{sys_metrics['disk']:.1f}% SSH:{ssh_fails} Bans:{len(new_bans)}")
 
     check_subnet_auto_ban()
     check_low_slow()

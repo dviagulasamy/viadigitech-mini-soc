@@ -4,6 +4,7 @@ ViaDigiTech SOC — Honeypot SSH (port 2222)
 Toute connexion est par définition malveillante → log + ban immédiat.
 Lance un serveur TCP qui envoie un faux banner SSH, logue l'IP, la banne.
 """
+import ipaddress
 import os
 import re
 import socket
@@ -21,6 +22,13 @@ DEDUP_FILE  = "/tmp/honeypot_seen.json"
 DEDUP_TTL   = 3600  # ban une seule fois par heure par IP
 TELEGRAM_TOKEN   = os.environ.get("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+MAX_CONNECTIONS   = 30    # connexions simultanées ; au-delà, fermeture immédiate
+TELEGRAM_INTERVAL = 3600  # au plus un message Telegram par heure, avec le cumul
+
+_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+_lock  = threading.Lock()
+_telegram = {"last": 0.0, "pending": 0}
 
 IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
@@ -63,6 +71,30 @@ def write_audit(ip, note=""):
     line = f"{ts},{ip},HONEYPOT_HIT,100,{note}\n"
     with open(AUDIT_LOG, "a") as f:
         f.write(line)
+
+
+def is_protected(ip):
+    """True si l'IP ne doit jamais être bannie (réseau interne ou ignoreip de fail2ban).
+
+    « banip » ne tient pas compte d'ignoreip : le contrôle se fait ici.
+    Si la liste est illisible, on ne bannit pas.
+    """
+    addr = ipaddress.ip_address(ip)
+    if addr.is_private or addr.is_loopback:
+        return True
+    try:
+        r = subprocess.run(
+            ["sudo", "fail2ban-client", "get", "sshd", "ignoreip"],
+            capture_output=True, text=True, timeout=10
+        )
+        if r.returncode != 0:
+            return True
+        for token in re.findall(r"\d{1,3}(?:\.\d{1,3}){3}(?:/\d+)?", r.stdout):
+            if addr in ipaddress.ip_network(token, strict=False):
+                return True
+        return False
+    except Exception:
+        return True
 
 
 def ban_ip(ip):
@@ -118,11 +150,13 @@ def handle_connection(conn, addr):
 
     if not IP_RE.match(ip):
         return
-    if already_seen(ip):
-        print(f"[Honeypot] {ip} — déjà banni (TTL)")
+    with _lock:
+        if already_seen(ip):
+            return
+        mark_seen(ip)
+    if is_protected(ip):
+        print(f"[Honeypot] {ip} — IP protégée, pas de ban")
         return
-
-    mark_seen(ip)
     banned = ban_ip(ip)
     write_audit(ip, "connexion honeypot port 2222")
 
@@ -130,14 +164,31 @@ def handle_connection(conn, addr):
     status = "banni" if banned else "log seulement (ban échoué)"
     print(f"[Honeypot] [{ts}] {ip} → {status}")
 
+    with _lock:
+        if time.time() - _telegram["last"] < TELEGRAM_INTERVAL:
+            _telegram["pending"] += 1
+            return
+        others = _telegram["pending"]
+        _telegram.update(last=time.time(), pending=0)
+
     hostname = os.uname().nodename
     send_telegram(
         f"🍯 <b>HONEYPOT HIT</b>\n"
         f"IP: <code>{ip}</code>\n"
         f"Port: 2222\n"
         f"Action: {'✅ Banni via Fail2Ban' if banned else '⚠ Log seulement'}\n"
-        f"Serveur: {hostname}"
+        + (f"Autres IPs depuis le dernier message: {others}\n" if others else "")
+        + f"Serveur: {hostname}"
     )
+
+
+def handle_and_release(conn, addr):
+    try:
+        handle_connection(conn, addr)
+    except Exception as e:
+        print(f"[Honeypot] Erreur traitement {addr[0]}: {e}")
+    finally:
+        _slots.release()
 
 
 def main():
@@ -150,8 +201,15 @@ def main():
     while True:
         try:
             conn, addr = sock.accept()
-            t = threading.Thread(target=handle_connection, args=(conn, addr), daemon=True)
-            t.start()
+            if not _slots.acquire(blocking=False):
+                conn.close()
+                continue
+            try:
+                threading.Thread(target=handle_and_release, args=(conn, addr), daemon=True).start()
+            except Exception:
+                _slots.release()
+                conn.close()
+                raise
         except KeyboardInterrupt:
             break
         except Exception as e:

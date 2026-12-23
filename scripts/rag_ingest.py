@@ -64,7 +64,7 @@ def chat(message):
 
     r = requests.post(
         "http://localhost:11434/api/generate",
-        json={"model": "qwen2.5:3b", "prompt": prompt, "stream": False},
+        json={"model": "qwen3.5:2b", "prompt": prompt, "stream": False, "think": False},
         timeout=180
     )
     return r.json().get("response", "").strip()

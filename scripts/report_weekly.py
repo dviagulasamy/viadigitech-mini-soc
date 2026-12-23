@@ -105,11 +105,11 @@ def ollama_weekly_analysis(stats_this, stats_prev):
     )
     try:
         r = requests.post(OLLAMA_URL, json={
-            "model": "qwen2.5:3b",
+            "model": "qwen3.5:2b",
             "prompt": prompt,
-            "stream": False,
+            "stream": False, "think": False,
             "options": {"num_predict": 300, "temperature": 0.3}
-        }, timeout=90)
+        }, timeout=300)
         if r.status_code == 200:
             return r.json().get("response", "").strip()
     except Exception as e:
@@ -231,7 +231,7 @@ th{{font-size:11px;color:#334155;text-transform:uppercase;letter-spacing:.5px;te
   </div>
 
   <div class="card">
-    <div class="card-title">🤖 Analyse IA hebdomadaire (qwen2.5:3b)</div>
+    <div class="card-title">🤖 Analyse IA hebdomadaire (qwen3.5:2b)</div>
     <div class="ai-box">{ai_analysis}</div>
   </div>
 
