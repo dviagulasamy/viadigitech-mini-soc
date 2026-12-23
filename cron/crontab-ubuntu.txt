@@ -4,7 +4,7 @@
 # m h  dom mon dow   command
 #0 7 * * * bash /home/ubuntu/viadigitech-soc-v5-3/viadigitech-monitoring-v5-enterprise-ai.sh
 #0 7 * * * bash /home/ubuntu/viadigitech-soc-v5/viadigitech-monitoring-v5-enterprise-ai.sh
-0 7 * * * /home/ubuntu/secops/run_job.sh rag_ingest.py >> /home/ubuntu/secops/rag_ingest.log 2>&1
+20 7 * * * /home/ubuntu/secops/run_job.sh rag_ingest.py >> /home/ubuntu/secops/rag_ingest.log 2>&1
 0 7 * * * /home/ubuntu/secops/run_job.sh report.py >> /home/ubuntu/secops/report.log 2>&1
 */15 * * * * /home/ubuntu/secops/run_job.sh dashboard.py >> /home/ubuntu/secops/dashboard.log 2>&1
 */15 * * * * /home/ubuntu/secops/run_job.sh detector.py >> /home/ubuntu/secops/detector.log 2>&1

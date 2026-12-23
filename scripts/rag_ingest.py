@@ -24,6 +24,7 @@ def api(method, path, **kwargs):
         timeout=30,
         **kwargs
     )
+    r.raise_for_status()
     return r.json()
 
 def chat(message):
@@ -111,9 +112,27 @@ def upload_document(title, content):
 
 def embed_in_workspace(doc_location):
     """Intègre le document dans le workspace SOC."""
-    r = api("post", f"/api/v1/workspace/{WORKSPACE_SLUG}/update-embeddings",
-            json={"adds": [doc_location], "deletes": []})
-    return r
+    try:
+        r = api("post", f"/api/v1/workspace/{WORKSPACE_SLUG}/update-embeddings",
+                json={"adds": [doc_location], "deletes": []})
+        docs = (r.get("workspace") or {}).get("documents", [])
+        if any(d.get("docpath") == doc_location for d in docs):
+            return True
+        print(f"[RAG] Document absent du workspace après indexation : {r.get('message')}")
+    except (requests.RequestException, ValueError) as e:
+        print(f"[RAG] Erreur indexation : {e}")
+    return False
+
+
+def ensure_workspace():
+    """Vérifie que le workspace existe : inutile d'envoyer des documents sinon."""
+    try:
+        if api("get", f"/api/v1/workspace/{WORKSPACE_SLUG}").get("workspace"):
+            return True
+        print(f"[RAG] Workspace '{WORKSPACE_SLUG}' introuvable dans AnythingLLM — arrêt.")
+    except (requests.RequestException, ValueError) as e:
+        print(f"[RAG] AnythingLLM injoignable : {e}")
+    return False
 
 def main():
     if not ANYTHINGLLM_KEY:
@@ -123,6 +142,9 @@ def main():
     now = datetime.now()
     date_str = now.strftime("%Y-%m-%d")
     print(f"[{now:%H:%M:%S}] Ingestion RAG dans AnythingLLM...")
+
+    if not ensure_workspace():
+        return
 
     documents = []
 
@@ -158,8 +180,7 @@ def main():
     for title, content in documents:
         print(f"[RAG] Upload : {title}...")
         loc = upload_document(title, content)
-        if loc:
-            result = embed_in_workspace(loc)
+        if loc and embed_in_workspace(loc):
             print(f"[RAG] ✓ Intégré dans workspace '{WORKSPACE_SLUG}' : {title}")
             success += 1
         else:

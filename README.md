@@ -152,7 +152,7 @@ Exemple complet : `cron/crontab-ubuntu.txt`.
 */15 * * * *  /home/ubuntu/secops/run_job.sh dashboard.py >> dashboard.log 2>&1
 */30 * * * *  /home/ubuntu/secops/run_job.sh soc_healthcheck.py >> healthcheck.log 2>&1
 0 7  * * *    /home/ubuntu/secops/run_job.sh report.py >> report.log 2>&1
-0 7  * * *    /home/ubuntu/secops/run_job.sh rag_ingest.py >> rag_ingest.log 2>&1
+20 7 * * *    /home/ubuntu/secops/run_job.sh rag_ingest.py >> rag_ingest.log 2>&1
 0 7  * * 1    /home/ubuntu/secops/run_job.sh predict_ai.py >> predict_ai.log 2>&1
 0 8  * * 5    /home/ubuntu/secops/run_job.sh report_weekly.py >> report_weekly.log 2>&1
 0 7  1 * *    /home/ubuntu/secops/run_job.sh report_monthly.py >> report_monthly.log 2>&1

@@ -21,7 +21,7 @@ METRICS_CSV   = f"{BASE}/metrics_history.csv"
 DETECTOR_LOG  = f"{BASE}/detector.log"
 ALERT_HISTORY = f"{BASE}/alert_history.jsonl"
 CERT_CACHE    = f"{BASE}/cert_cache.json"
-DOMAINS       = [f"{d}.viadigitech.com" for d in ("n8n", "graph", "pdf", "soc")]
+DOMAINS       = [f"{d}.viadigitech.com" for d in ("n8n", "graph", "pdf")]
 EXPECTED_PUBLIC = {22, 80, 443, 2222}  # 2222 = honeypot
 DISK_LIMIT    = 90
 CERT_TTL_H    = 6
