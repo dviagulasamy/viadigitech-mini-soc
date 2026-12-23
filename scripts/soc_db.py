@@ -9,11 +9,12 @@ import os
 import csv
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
-DB_PATH     = "/home/ubuntu/secops/soc.db"
-AUDIT_LOG   = "/home/ubuntu/secops/audit_actions.csv"
-THREAT_FILE = "/home/ubuntu/secops/threat_patterns.json"
+DB_PATH     = os.environ.get("SOC_DB_PATH", "/home/ubuntu/secops/soc.db")
+AUDIT_LOG   = os.environ.get("SOC_AUDIT_LOG", "/home/ubuntu/secops/audit_actions.csv")
+THREAT_FILE = os.environ.get("SOC_THREAT_FILE", "/home/ubuntu/secops/threat_patterns.json")
+INCIDENT_STATUSES = {"Nouveau", "En cours", "Résolu"}
 
 
 def get_conn():
@@ -32,7 +33,8 @@ def init_db():
                 ip      TEXT NOT NULL,
                 action  TEXT NOT NULL,
                 score   INTEGER DEFAULT 0,
-                reason  TEXT DEFAULT ''
+                reason  TEXT DEFAULT '',
+                score_breakdown TEXT DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_audit_ip ON audit_actions(ip);
             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_actions(ts);
@@ -55,7 +57,27 @@ def init_db():
                 is_subnet   INTEGER DEFAULT 0,
                 extra       TEXT DEFAULT '{}'
             );
+
+            CREATE TABLE IF NOT EXISTS incident_cases (
+                incident_id   TEXT PRIMARY KEY,
+                ip            TEXT NOT NULL,
+                started_at    TEXT NOT NULL,
+                last_seen     TEXT NOT NULL,
+                event_count   INTEGER NOT NULL DEFAULT 0,
+                score_max     INTEGER NOT NULL DEFAULT 0,
+                severity      TEXT NOT NULL DEFAULT 'INFO',
+                action_summary TEXT NOT NULL DEFAULT '[]',
+                status        TEXT NOT NULL DEFAULT 'Nouveau'
+                              CHECK(status IN ('Nouveau', 'En cours', 'Résolu')),
+                notes         TEXT NOT NULL DEFAULT '',
+                updated_at    TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_incident_ip_last_seen ON incident_cases(ip,last_seen);
+            CREATE INDEX IF NOT EXISTS idx_incident_status_last_seen ON incident_cases(status,last_seen);
         """)
+        audit_columns = {row[1] for row in conn.execute("PRAGMA table_info(audit_actions)")}
+        if "score_breakdown" not in audit_columns:
+            conn.execute("ALTER TABLE audit_actions ADD COLUMN score_breakdown TEXT DEFAULT ''")
     _migrate_if_needed()
 
 
@@ -119,13 +141,13 @@ def _migrate_if_needed():
 # AUDIT ACTIONS
 # ─────────────────────────────────────────
 
-def db_write_audit(ip, action, score, reason=""):
+def db_write_audit(ip, action, score, reason="", score_breakdown=None):
     """Enregistre une action dans SQLite ET dans le CSV legacy."""
     ts = datetime.now().isoformat()
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO audit_actions(ts,ip,action,score,reason) VALUES(?,?,?,?,?)",
-            (ts, ip, action, score, reason),
+            "INSERT INTO audit_actions(ts,ip,action,score,reason,score_breakdown) VALUES(?,?,?,?,?,?)",
+            (ts, ip, action, score, reason, json.dumps(score_breakdown) if score_breakdown is not None else ""),
         )
     # CSV legacy pour compatibilité dashboard existant
     os.makedirs(os.path.dirname(AUDIT_LOG), exist_ok=True)
@@ -155,6 +177,97 @@ def db_get_audit(ip=None, limit=200, since_hours=None):
             params,
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def db_get_incident_events(days=30, limit=20000):
+    """Return recent source audit events in chronological order for grouping."""
+    since = (datetime.now() - timedelta(days=days)).isoformat()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id,ts,ip,action,score,reason,score_breakdown FROM audit_actions "
+            "WHERE ts >= ? ORDER BY ts DESC,id DESC LIMIT ?",
+            (since, limit),
+        ).fetchall()
+    events = []
+    for row in reversed(rows):
+        event = dict(row)
+        try:
+            event["score_breakdown"] = json.loads(event["score_breakdown"]) if event.get("score_breakdown") else None
+        except (TypeError, ValueError):
+            event["score_breakdown"] = None
+        events.append(event)
+    return events
+
+
+def db_upsert_incident(incident):
+    """Refresh derived incident fields without overwriting operator state/notes."""
+    now = datetime.now().isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO incident_cases(
+                incident_id,ip,started_at,last_seen,event_count,score_max,severity,action_summary,updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(incident_id) DO UPDATE SET
+                ip=excluded.ip,
+                started_at=excluded.started_at,
+                last_seen=excluded.last_seen,
+                event_count=excluded.event_count,
+                score_max=excluded.score_max,
+                severity=excluded.severity,
+                action_summary=excluded.action_summary,
+                updated_at=excluded.updated_at""",
+            (
+                incident["incident_id"],
+                incident["ip"],
+                incident["first_timestamp"],
+                incident["last_timestamp"],
+                incident["count"],
+                incident["score_max"],
+                incident["severity"],
+                json.dumps(incident.get("action_summary", [])),
+                now,
+            ),
+        )
+
+
+def db_get_incident_cases():
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM incident_cases ORDER BY last_seen DESC").fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["action_summary"] = json.loads(item["action_summary"] or "[]")
+        item["first_timestamp"] = item["started_at"]
+        item["last_timestamp"] = item["last_seen"]
+        item["count"] = item["event_count"]
+        result.append(item)
+    return result
+
+
+def db_get_incident_case(incident_id):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM incident_cases WHERE incident_id=?", (incident_id,)).fetchone()
+    if not row:
+        return None
+    result = dict(row)
+    result["action_summary"] = json.loads(result["action_summary"] or "[]")
+    result["first_timestamp"] = result["started_at"]
+    result["last_timestamp"] = result["last_seen"]
+    result["count"] = result["event_count"]
+    return result
+
+
+def db_update_incident_case(incident_id, status, notes):
+    if not isinstance(status, str) or status not in INCIDENT_STATUSES:
+        raise ValueError("Statut incident invalide")
+    if not isinstance(notes, str) or len(notes) > 2000:
+        raise ValueError("La note doit contenir au maximum 2000 caractères")
+    with get_conn() as conn:
+        cursor = conn.execute(
+            "UPDATE incident_cases SET status=?, notes=?, updated_at=? WHERE incident_id=?",
+            (status, notes, datetime.now().isoformat(), incident_id),
+        )
+        return cursor.rowcount > 0
 
 
 # ─────────────────────────────────────────

@@ -357,7 +357,7 @@ Maximum 80 mots."""
 # ─────────────────────────────────────────
 
 def _color(val, warn=70, crit=85):
-    return "#ef4444" if val >= crit else ("#eab308" if val >= warn else "#22c55e")
+    return "#b42318" if val >= crit else ("#854d0e" if val >= warn else "#15803d")
 
 def _dot(val, warn=70, crit=85):
     return "dot-red" if val >= crit else ("dot-yellow" if val >= warn else "dot-green")
@@ -369,9 +369,9 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
 
     # Top IPs rows
     top_ips_rows = "".join(
-        f'<tr><td style="color:#64748b;width:28px">{i}</td>'
-        f'<td style="font-family:monospace;color:#818cf8">{ip}</td>'
-        f'<td style="text-align:right;padding-right:16px;font-weight:700;color:#ef4444">{cnt}</td></tr>'
+        f'<tr><td style="color:#475569;width:28px">{i}</td>'
+        f'<td style="font-family:monospace;color:#4338ca">{ip}</td>'
+        f'<td style="text-align:right;padding-right:16px;font-weight:700;color:#b42318">{cnt}</td></tr>'
         for i, (ip, cnt) in enumerate(failed_ips.most_common(10), 1)
     )
 
@@ -379,16 +379,16 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
     accepted_section = ""
     if accepted:
         rows = "".join(
-            f'<tr><td style="color:#22c55e">✓</td><td>{a["user"]}</td>'
-            f'<td style="font-family:monospace;color:#818cf8">{a["ip"]}</td>'
-            f'<td style="color:#64748b">{a["time"]}</td></tr>'
+            f'<tr><td style="color:#15803d">✓</td><td>{a["user"]}</td>'
+            f'<td style="font-family:monospace;color:#4338ca">{a["ip"]}</td>'
+            f'<td style="color:#475569">{a["time"]}</td></tr>'
             for a in accepted[-5:]
         )
         accepted_section = f"""
         <div style="margin-top:18px">
-          <div style="font-size:11px;color:#64748b;font-weight:600;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">Connexions acceptées</div>
+          <div style="font-size:11px;color:#334155;font-weight:600;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">Connexions acceptées</div>
           <table width="100%" style="border-collapse:collapse;font-size:13px">
-            <tr style="border-bottom:1px solid #2d3154"><th style="padding:8px;text-align:left;color:#a0aec0;font-size:11px"></th><th style="padding:8px;text-align:left;color:#a0aec0;font-size:11px">USER</th><th style="padding:8px;text-align:left;color:#a0aec0;font-size:11px">IP</th><th style="padding:8px;text-align:left;color:#a0aec0;font-size:11px">HEURE</th></tr>
+            <tr style="border-bottom:1px solid #cbd5e1"><th style="padding:8px;text-align:left;color:#334155;font-size:11px"></th><th style="padding:8px;text-align:left;color:#334155;font-size:11px">USER</th><th style="padding:8px;text-align:left;color:#334155;font-size:11px">IP</th><th style="padding:8px;text-align:left;color:#334155;font-size:11px">HEURE</th></tr>
             {rows}
           </table>
         </div>"""
@@ -400,10 +400,10 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
         image  = c.get("Image", "?")[:40]
         status = c.get("Status", "running")[:25]
         docker_cards += f"""
-        <div style="background:#0f1117;border:1px solid #2d3154;border-radius:8px;padding:12px;margin-bottom:8px">
-          <div style="font-weight:600;color:#a5b4fc;margin-bottom:4px">{name}</div>
-          <div style="font-size:11px;color:#64748b">{image}</div>
-          <div style="font-size:11px;color:#22c55e;margin-top:3px">● {status}</div>
+                <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin-bottom:8px">
+                    <div style="font-weight:600;color:#4338ca;margin-bottom:4px">{name}</div>
+                    <div style="font-size:11px;color:#475569">{image}</div>
+                    <div style="font-size:11px;color:#15803d;margin-top:3px">● {status}</div>
         </div>"""
 
     # Images conditionnelles
@@ -424,38 +424,38 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
 <meta charset="UTF-8">
 <style>
   *{{box-sizing:border-box;margin:0;padding:0}}
-  body{{background:#0f1117;font-family:-apple-system,'Segoe UI',Roboto,sans-serif;color:#ffffff;padding:20px}}
+    body{{background:#f1f5f9;font-family:-apple-system,'Segoe UI',Roboto,sans-serif;color:#172033;padding:20px}}
   .w{{max-width:780px;margin:0 auto}}
-  .card{{background:#1a1d2e;border:1px solid #2d3154;border-radius:12px;padding:24px;margin-bottom:16px}}
-  .title{{font-size:13px;font-weight:600;color:#a0aec0;text-transform:uppercase;letter-spacing:1px;margin-bottom:16px;padding-bottom:10px;border-bottom:1px solid #2d3154}}
-  .metric{{background:#0f1117;border:1px solid #2d3154;border-radius:10px;padding:14px;text-align:center}}
-  .mval{{font-size:22px;font-weight:700;color:#ffffff}}
-  .mlabel{{font-size:11px;color:#a0aec0;margin-top:3px;text-transform:uppercase;letter-spacing:.5px;font-weight:600}}
-  .msub{{font-size:11px;color:#cbd5e1;margin-top:2px}}
-  .pill{{display:inline-flex;align-items:center;gap:6px;background:#1e2035;border:1px solid #2d3154;border-radius:20px;padding:6px 12px;font-size:12px;margin:3px;color:#ffffff}}
+    .card{{background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:24px;margin-bottom:16px}}
+    .title{{font-size:13px;font-weight:600;color:#334155;text-transform:uppercase;letter-spacing:1px;margin-bottom:16px;padding-bottom:10px;border-bottom:1px solid #cbd5e1}}
+    .metric{{background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:14px;text-align:center}}
+    .mval{{font-size:22px;font-weight:700;color:#172033}}
+    .mlabel{{font-size:11px;color:#334155;margin-top:3px;text-transform:uppercase;letter-spacing:.5px;font-weight:600}}
+    .msub{{font-size:11px;color:#475569;margin-top:2px}}
+    .pill{{display:inline-flex;align-items:center;gap:6px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:20px;padding:6px 12px;font-size:12px;margin:3px;color:#172033}}
   .dot{{width:7px;height:7px;border-radius:50%}}
   .dot-green{{background:#22c55e;box-shadow:0 0 5px #22c55e}}
   .dot-yellow{{background:#eab308;box-shadow:0 0 5px #eab308}}
   .dot-red{{background:#ef4444;box-shadow:0 0 5px #ef4444}}
   table{{width:100%;border-collapse:collapse;font-size:13px}}
-  th{{background:#0f1117;padding:9px 10px;text-align:left;color:#ffffff;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #2d3154}}
-  td{{padding:9px 10px;border-bottom:1px solid #1e2035;color:#ffffff}}
+    th{{background:#eaf0f6;padding:9px 10px;text-align:left;color:#334155;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #cbd5e1}}
+    td{{padding:9px 10px;border-bottom:1px solid #e2e8f0;color:#172033}}
   tr:last-child td{{border-bottom:none}}
-  .ai-box{{background:#0f1117;border:1px solid #2d3154;border-left:3px solid #6366f1;border-radius:8px;padding:18px;font-size:13px;line-height:1.75;color:#ffffff}}
-  .ai-morning{{background:linear-gradient(135deg,#1e1b4b,#1a1d2e);border:1px solid #3730a3;border-left:3px solid #818cf8;border-radius:10px;padding:20px;font-size:14px;line-height:1.8;color:#ffffff}}
+    .ai-box{{background:#eff6ff;border:1px solid #c7d2fe;border-left:3px solid #4338ca;border-radius:8px;padding:18px;font-size:13px;line-height:1.75;color:#172033}}
+    .ai-morning{{background:#eef2ff;border:1px solid #c7d2fe;border-left:3px solid #4338ca;border-radius:10px;padding:20px;font-size:14px;line-height:1.8;color:#172033}}
 </style>
 </head>
 <body>
 <div class="w">
 
 <!-- HEADER -->
-<div class="card" style="border-top:3px solid #6366f1">
+<div class="card" style="border-top:3px solid #4338ca">
   <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px">
     <div>
-      <div style="font-size:22px;font-weight:700;color:#fff">🛡️ AI SecOps — Rapport Quotidien</div>
-      <div style="font-size:13px;color:#a0aec0;margin-top:4px">{hostname} &nbsp;·&nbsp; {now.strftime('%A %d %B %Y à %H:%M')}</div>
+    <div style="font-size:22px;font-weight:700;color:#172033">🛡️ AI SecOps — Rapport Quotidien</div>
+    <div style="font-size:13px;color:#334155;margin-top:4px">{hostname} &nbsp;·&nbsp; {now.strftime('%A %d %B %Y à %H:%M')}</div>
     </div>
-    <div style="background:#1e2035;border:1px solid #2d3154;border-radius:20px;padding:7px 16px;font-size:12px;color:#ffffff;white-space:nowrap">
+    <div style="background:#eaf0f6;border:1px solid #cbd5e1;border-radius:20px;padding:7px 16px;font-size:12px;color:#172033;white-space:nowrap">
       Uptime {metrics['uptime_days']}j {metrics['uptime_hours']}h
     </div>
   </div>
@@ -470,12 +470,12 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
 </div>
 
 <!-- COMMENTAIRE MATINAL IA -->
-<div class="card" style="border-top:3px solid #818cf8">
+<div class="card" style="border-top:3px solid #4338ca">
   <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
     <span style="font-size:22px">🤖</span>
     <div>
-      <div style="font-weight:700;color:#ffffff;font-size:15px">Bonjour David</div>
-      <div style="font-size:11px;color:#a5b4fc;font-weight:600;letter-spacing:.5px">COMMENTAIRE MATINAL · {OLLAMA_MODEL.upper()}</div>
+    <div style="font-weight:700;color:#172033;font-size:15px">Bonjour David</div>
+    <div style="font-size:11px;color:#4338ca;font-weight:600;letter-spacing:.5px">COMMENTAIRE MATINAL · {OLLAMA_MODEL.upper()}</div>
     </div>
   </div>
   <div class="ai-morning">{fmt(ai_morning)}</div>
@@ -488,14 +488,14 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
     <div class="metric"><div class="mval" style="color:{cpu_c}">{metrics['cpu_percent']}%</div><div class="mlabel">CPU</div><div class="msub">Load {metrics['load_1']}/{metrics['load_5']}</div></div>
     <div class="metric"><div class="mval" style="color:{mem_c}">{metrics['mem_percent']}%</div><div class="mlabel">RAM</div><div class="msub">{metrics['mem_used_gb']}/{metrics['mem_total_gb']} Go</div></div>
     <div class="metric"><div class="mval" style="color:{disk_c}">{metrics['disk_percent']}%</div><div class="mlabel">Disque</div><div class="msub">{metrics['disk_used_gb']}/{metrics['disk_total_gb']} Go</div></div>
-    <div class="metric"><div class="mval" style="color:#22c55e">{metrics['swap_used_gb']}G</div><div class="mlabel">Swap</div><div class="msub">/{metrics['swap_total_gb']} Go dispo</div></div>
+    <div class="metric"><div class="mval" style="color:#15803d">{metrics['swap_used_gb']}G</div><div class="mlabel">Swap</div><div class="msub">/{metrics['swap_total_gb']} Go dispo</div></div>
   </div>
   {img(charts['gauges'], 'Gauges', 0)}
   {img(charts['memory'], 'Mémoire', 14)}
   {img(charts.get('history'), 'Historique', 14)}
   <!-- Analyse perf IA -->
   <div style="margin-top:16px">
-    <div style="font-size:11px;color:#a5b4fc;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">✦ Analyse performance · {OLLAMA_MODEL}</div>
+    <div style="font-size:11px;color:#4338ca;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">✦ Analyse performance · {OLLAMA_MODEL}</div>
     <div class="ai-box">{fmt(ai_perf)}</div>
   </div>
 </div>
@@ -504,20 +504,20 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
 <div class="card">
   <div class="title">🔐 Sécurité SSH — 24 dernières heures</div>
   <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px">
-    <div class="metric"><div class="mval" style="color:#ef4444">{total_attempts}</div><div class="mlabel">Tentatives</div></div>
-    <div class="metric"><div class="mval" style="color:#eab308">{len(failed_ips)}</div><div class="mlabel">IPs uniques</div></div>
-    <div class="metric"><div class="mval" style="color:#22c55e">{len(accepted)}</div><div class="mlabel">Acceptées</div></div>
+    <div class="metric"><div class="mval" style="color:#b42318">{total_attempts}</div><div class="mlabel">Tentatives</div></div>
+    <div class="metric"><div class="mval" style="color:#854d0e">{len(failed_ips)}</div><div class="mlabel">IPs uniques</div></div>
+    <div class="metric"><div class="mval" style="color:#15803d">{len(accepted)}</div><div class="mlabel">Acceptées</div></div>
   </div>
   <!-- Analyse sécu IA -->
   <div style="margin-bottom:16px">
-    <div style="font-size:11px;color:#a5b4fc;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">✦ Analyse sécurité · {OLLAMA_MODEL}</div>
+    <div style="font-size:11px;color:#4338ca;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">✦ Analyse sécurité · {OLLAMA_MODEL}</div>
     <div class="ai-box">{fmt(ai_security)}</div>
   </div>
   {img(charts.get('attackers'), 'Top attaquants')}
   {img(charts.get('users'), 'Usernames ciblés', 12)}
   <!-- Tableau IPs -->
   <div style="margin-top:18px">
-    <div style="font-size:11px;color:#64748b;font-weight:600;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">Top 10 IPs attaquantes</div>
+    <div style="font-size:11px;color:#334155;font-weight:600;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">Top 10 IPs attaquantes</div>
     <table><thead><tr><th>#</th><th>IP</th><th style="text-align:right;padding-right:16px">Tentatives</th></tr></thead>
     <tbody>{top_ips_rows}</tbody></table>
   </div>
@@ -528,17 +528,17 @@ def build_html(metrics, failed_ips, failed_users, total_attempts, accepted,
 <div class="card">
   <div class="title">🐳 Conteneurs Docker actifs ({len(containers)})</div>
   <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px">
-    {"".join(f'<div style="background:#0f1117;border:1px solid #2d3154;border-radius:8px;padding:12px"><div style="font-weight:600;color:#a5b4fc;margin-bottom:3px">{c.get("Names","?")[:30]}</div><div style="font-size:11px;color:#64748b">{c.get("Image","?")[:40]}</div><div style="font-size:11px;color:#22c55e;margin-top:3px">● {c.get("Status","?")[:25]}</div></div>' for c in containers[:8])}
+    {"".join(f'<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:12px"><div style="font-weight:600;color:#4338ca;margin-bottom:3px">{c.get("Names","?")[:30]}</div><div style="font-size:11px;color:#475569">{c.get("Image","?")[:40]}</div><div style="font-size:11px;color:#15803d;margin-top:3px">● {c.get("Status","?")[:25]}</div></div>' for c in containers[:8])}
   </div>
 </div>
 
 <!-- FOOTER -->
-<div style="text-align:center;margin-top:8px;padding:16px;border-top:1px solid #1e2035">
-  <a href="{DASHBOARD_URL}" style="display:inline-block;background:linear-gradient(135deg,#312e81,#1e1b4b);border:1px solid #4338ca;color:#a5b4fc;text-decoration:none;padding:9px 22px;border-radius:8px;font-size:13px;font-weight:600;margin-bottom:12px">
+<div style="text-align:center;margin-top:8px;padding:16px;border-top:1px solid #cbd5e1">
+    <a href="{DASHBOARD_URL}" style="display:inline-block;background:#0f766e;border:1px solid #0f766e;color:#ffffff;text-decoration:none;padding:9px 22px;border-radius:8px;font-size:13px;font-weight:600;margin-bottom:12px">
     🖥️ Ouvrir le Dashboard SOC
   </a>
-  <div style="font-size:11px;color:#334155;margin-top:8px">
-    <span style="color:#a0aec0">AI SecOps · {hostname} · {now.strftime('%d/%m/%Y %H:%M')} · {OLLAMA_MODEL}</span>
+    <div style="font-size:11px;color:#475569;margin-top:8px">
+        <span style="color:#334155">AI SecOps · {hostname} · {now.strftime('%d/%m/%Y %H:%M')} · {OLLAMA_MODEL}</span>
   </div>
 </div>
 

@@ -16,6 +16,7 @@ import requests
 from datetime import datetime, timedelta
 from collections import Counter, defaultdict
 import csv
+from html import escape as html_escape
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
@@ -37,7 +38,7 @@ try:
     DB_AVAILABLE = True
 except ImportError:
     DB_AVAILABLE = False
-    def db_write_audit(ip, action, score, reason=""): pass
+    def db_write_audit(ip, action, score, reason="", score_breakdown=None): pass
     def db_add_score_history(ip, score, action=""): pass
     def db_get_stats(hours=24): return {"avg_score": 0}
     def db_update_threat_pattern(ip, action, score): pass
@@ -264,7 +265,7 @@ def ban_ip_fail2ban(ip, jail="sshd"):
         print(f"[Ban] Erreur: {e}")
         return False
 
-def write_audit(ip, action, score, reason):
+def write_audit(ip, action, score, reason, score_breakdown=None):
     """Enregistre dans CSV legacy + SQLite (F17)."""
     os.makedirs(os.path.dirname(AUDIT_LOG), exist_ok=True)
     header = not os.path.exists(AUDIT_LOG)
@@ -273,7 +274,7 @@ def write_audit(ip, action, score, reason):
             f.write("timestamp,ip,action,score,reason\n")
         f.write(f"{datetime.now().isoformat()},{ip},{action},{score},{reason}\n")
     if DB_AVAILABLE:
-        db_write_audit(ip, action, score, reason)
+        db_write_audit(ip, action, score, reason, score_breakdown=score_breakdown)
 
 def load_threat_patterns():
     """Charge le fichier de mémoire des patterns de menace."""
@@ -400,37 +401,48 @@ def count_ip_in_audit(ip, days=7):
     return count
 
 
-def compute_composite_score(base_score, ip, country, ti_result):
-    """
-    Score composite = score AbuseIPDB + bonus contextuels.
-    Maintient la logique existante, enrichit avec TI / récidive / pays / heure.
-    """
-    bonus = 0
+def explain_composite_score(base_score, ip, country, ti_result, now=None, recurrence_count=None):
+    """Return the exact composite-score components used for a detection decision."""
+    ti_bonus = ti_result.get("score_bonus", 0)
+    recurrence_count = count_ip_in_audit(ip, days=7) if recurrence_count is None else recurrence_count
+    if recurrence_count >= 5:
+        recurrence_bonus = 15
+    elif recurrence_count >= 3:
+        recurrence_bonus = 10
+    elif recurrence_count >= 1:
+        recurrence_bonus = 4
+    else:
+        recurrence_bonus = 0
 
-    # TI feeds match → +20
-    bonus += ti_result.get("score_bonus", 0)
-
-    # Récidive 7 jours → jusqu'à +15
-    recidive = count_ip_in_audit(ip, days=7)
-    if recidive >= 5:
-        bonus += 15
-    elif recidive >= 3:
-        bonus += 10
-    elif recidive >= 1:
-        bonus += 4
-
-    # Pays à risque → +8 ou +4
     if country in HIGH_RISK_COUNTRIES:
-        bonus += 8
+        country_bonus = 8
     elif country in MEDIUM_RISK_COUNTRIES:
-        bonus += 4
+        country_bonus = 4
+    else:
+        country_bonus = 0
 
-    # Heure nocturne (22h-6h) ou WE → +5
-    now = datetime.now()
-    if now.hour < 6 or now.hour >= 22 or now.weekday() >= 5:
-        bonus += 5
+    now = now or datetime.now()
+    time_bonus = 5 if now.hour < 6 or now.hour >= 22 or now.weekday() >= 5 else 0
+    uncapped_total = base_score + ti_bonus + recurrence_bonus + country_bonus + time_bonus
+    final_score = min(uncapped_total, 100)
+    return {
+        "base_score": base_score,
+        "threat_intel_bonus": ti_bonus,
+        "recurrence_count_7d": recurrence_count,
+        "recurrence_bonus": recurrence_bonus,
+        "country": country,
+        "country_bonus": country_bonus,
+        "time_context": "night_or_weekend" if time_bonus else "normal_hours",
+        "time_bonus": time_bonus,
+        "uncapped_total": uncapped_total,
+        "cap_amount": max(uncapped_total - 100, 0),
+        "final_score": final_score,
+    }
 
-    return min(base_score + bonus, 100)
+
+def compute_composite_score(base_score, ip, country, ti_result):
+    """Keep the existing numeric scoring API while sharing its explanation source."""
+    return explain_composite_score(base_score, ip, country, ti_result)["final_score"]
 
 
 # ─────────────────────────────────────────
@@ -492,7 +504,8 @@ def enrich_and_act(top_ips):
             ti_tag = ""
 
         # F8 — Score composite
-        composite = compute_composite_score(abuse_score, ip, country, ti_result)
+        score_breakdown = explain_composite_score(abuse_score, ip, country, ti_result)
+        composite = score_breakdown["final_score"]
 
         reason = (
             f"{attempts} tentatives, AbuseIPDB {abuse_score}%, "
@@ -507,7 +520,7 @@ def enrich_and_act(top_ips):
                 action  = "BAN_AUTO" if success else "BAN_ECHEC"
             else:
                 action = "DRYRUN_BAN"
-            write_audit(ip, action, composite, reason)
+            write_audit(ip, action, composite, reason, score_breakdown=score_breakdown)
             if action == "BAN_AUTO":
                 update_threat_patterns(ip, "BAN_AUTO", composite)
             actions.append({"ip": ip, "action": action, "score": composite, "info": info, "reason": reason})
@@ -527,7 +540,7 @@ def enrich_and_act(top_ips):
                 action  = "BAN_TEMP" if success else "BAN_ECHEC"
             else:
                 action = "DRYRUN_BAN_TEMP"
-            write_audit(ip, action, composite, reason)
+            write_audit(ip, action, composite, reason, score_breakdown=score_breakdown)
             if action == "BAN_TEMP":
                 update_threat_patterns(ip, "BAN_TEMP", composite)
             actions.append({"ip": ip, "action": action, "score": composite, "info": info, "reason": reason})
@@ -559,7 +572,7 @@ def enrich_and_act(top_ips):
             else:
                 action = f"OLLAMA_{ollama_action}"
 
-            write_audit(ip, action, composite, reason_full)
+            write_audit(ip, action, composite, reason_full, score_breakdown=score_breakdown)
             if action == "BAN_OLLAMA":
                 update_threat_patterns(ip, "BAN_OLLAMA", composite)
             actions.append({
@@ -658,6 +671,84 @@ def is_mail_type_enabled(cfg, types):
     }
     return any(cfg.get(mapping.get(t, "mail_types_system"), True) for t in types)
 
+def _mail_type_for_alert(alert):
+    message = str(alert.get("message", "")).lower()
+    if "honeypot" in message:
+        return "honeypot"
+    if "low" in message and "slow" in message:
+        return "low_slow"
+    if any(term in message for term in ("cpu", "ram", "disque", "disk")):
+        return "system"
+    if "ssh" in message or "ban" in message:
+        return "ban_auto"
+    return "system"
+
+def _mail_type_for_action(action):
+    name = str(action.get("action", "")).upper()
+    if name == "BAN_AUTO":
+        return "ban_auto"
+    if name in ("BAN_TEMP", "DRYRUN_BAN", "DRYRUN_BAN_TEMP"):
+        return "ban_temp"
+    if "HONEYPOT" in name:
+        return "honeypot"
+    if "LOW" in name and "SLOW" in name:
+        return "low_slow"
+    return "system"
+
+def filter_mail_events(alertes, actions, mail_cfg):
+    """Apply each configured email category to its own alert or action."""
+    enabled = {
+        "ban_auto": "mail_types_ban_auto",
+        "ban_temp": "mail_types_ban_temp",
+        "honeypot": "mail_types_honeypot",
+        "low_slow": "mail_types_low_slow",
+        "system": "mail_types_system",
+    }
+    filtered_alerts = [
+        alert for alert in alertes
+        if mail_cfg.get(enabled[_mail_type_for_alert(alert)], True)
+    ]
+    filtered_actions = [
+        action for action in actions
+        if mail_cfg.get(enabled[_mail_type_for_action(action)], True)
+    ]
+    return filtered_alerts, filtered_actions
+
+def dispatch_alert_emails(alertes, mail_cfg, sys_metrics, ssh_fails, top_ips, new_bans, actions):
+    """Envoie les alertes critiques sans délai et regroupe les avertissements si demandé."""
+    alertes, actions = filter_mail_events(alertes, actions, mail_cfg)
+    if not alertes:
+        print("Toutes les alertes sont désactivées dans la configuration email")
+        return
+
+    mail_mode = mail_cfg.get("mail_mode", "immediate")
+    critical_alerts = [a for a in alertes if a.get("niveau") == "CRITIQUE"]
+    routine_alerts = [a for a in alertes if a.get("niveau") != "CRITIQUE"]
+
+    if mail_mode == "digest":
+        if critical_alerts:
+            send_alert(critical_alerts, sys_metrics, ssh_fails, top_ips, new_bans, actions)
+            print(f"{len(critical_alerts)} alerte(s) critique(s) envoyée(s) immédiatement")
+        if routine_alerts:
+            append_to_digest(routine_alerts, actions, sys_metrics)
+        flushed = flush_digest_if_ready(mail_cfg, sys_metrics, ssh_fails, top_ips, new_bans)
+        if routine_alerts and not flushed:
+            print(f"{len(routine_alerts)} avertissement(s) → mode digest")
+        return
+
+    if critical_alerts:
+        send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions)
+        print(f"Alerte immédiate envoyée à {MAIL_TO}")
+        return
+
+    if is_report_running():
+        print(f"{len(routine_alerts)} alerte(s) → report.py actif, analyse IA ignorée (contention CPU)")
+        ai_analysis = None
+    else:
+        ai_analysis = ollama_alert_analysis(routine_alerts, sys_metrics, ssh_fails, new_bans, actions)
+    send_alert(routine_alerts, sys_metrics, ssh_fails, top_ips, new_bans, actions, ai_analysis)
+    print(f"Alerte envoyée à {MAIL_TO}")
+
 def append_to_digest(alertes, actions, sys_metrics):
     """Ajoute les alertes au buffer digest."""
     buf = {"last_sent": None, "events": []}
@@ -705,69 +796,103 @@ def flush_digest_if_ready(mail_cfg, sys_metrics, ssh_fails, top_ips, new_bans):
         json.dump({"last_sent": datetime.now().isoformat(), "events": []}, f)
     return True
 
-def send_digest_mail(events, sys_metrics, mail_cfg):
-    """Envoie un email digest regroupant tous les événements accumulés."""
-    now = datetime.now()
-    hostname = os.uname().nodename
-    n = len(events)
-    critiques = sum(1 for e in events if e.get("niveau") == "CRITIQUE")
-    avertissements = n - critiques
-    # Plage de temps couverte
-    try:
-        ts_start = events[-1]["ts"][:16].replace("T", " ")
-        ts_end   = events[0]["ts"][:16].replace("T", " ")
-    except Exception:
-        ts_start = ts_end = now.strftime("%d/%m %H:%M")
+def build_digest_email(events, sys_metrics, mail_cfg, hostname=None, now=None):
+    """Build a grouped, responsive digest with escaped event content."""
+    now = now or datetime.now()
+    hostname = hostname or os.uname().nodename
+    interval_h = int(mail_cfg.get("mail_digest_hours", 4))
+    critical_count = sum(event.get("niveau") == "CRITIQUE" for event in events)
+    warning_count = sum(event.get("niveau") == "AVERTISSEMENT" for event in events)
 
-    rows = ""
-    for e in events[:50]:
-        color = "#ef4444" if e.get("niveau") == "CRITIQUE" else "#f59e0b"
-        ts_short = e.get("ts", "")[:16].replace("T", " ")
-        rows += (
-            f"<tr><td style='padding:6px 8px;border:1px solid #334155;color:#64748b;font-size:11px'>{ts_short}</td>"
-            f"<td style='padding:6px 8px;border:1px solid #334155;color:{color};font-weight:bold;font-size:11px'>{e.get('niveau','')}</td>"
-            f"<td style='padding:6px 8px;border:1px solid #334155;font-size:12px'>{e.get('message','')}</td></tr>"
+    grouped = {}
+    group_messages = {}
+    group_variants = {}
+    for event in events:
+        level = str(event.get("niveau", "INFO"))
+        message = str(event.get("message", "Événement sans détail"))
+        ip_match = re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", message)
+        identity = ip_match.group(0) if ip_match else message
+        key = (level, identity)
+        grouped.setdefault(key, []).append(str(event.get("ts", "")))
+        group_messages[key] = message
+        group_variants.setdefault(key, set()).add(message)
+
+    priority = {"CRITIQUE": 0, "AVERTISSEMENT": 1}
+    groups = sorted(grouped.items(), key=lambda item: (priority.get(item[0][0], 2), -len(item[1]), item[0][1]))
+    rows = []
+    text_rows = []
+    for (level, identity), timestamps in groups[:50]:
+        message = group_messages[(level, identity)]
+        variant_count = len(group_variants[(level, identity)])
+        first_seen = min(timestamps) if timestamps else ""
+        last_seen = max(timestamps) if timestamps else ""
+        period = first_seen[:16].replace("T", " ")
+        if last_seen and last_seen != first_seen:
+            period += " - " + last_seen[:16].replace("T", " ")
+        color = "#b42318" if level == "CRITIQUE" else "#9a6700"
+        variant_label = (
+            f"<div style='margin-top:3px;color:#64748b;font-size:11px'>{variant_count} détail(s) observé(s)</div>"
+            if variant_count > 1 else ""
         )
-    if n > 50:
-        rows += f"<tr><td colspan='3' style='padding:6px;text-align:center;color:#64748b;font-size:11px'>… et {n-50} autres événements</td></tr>"
+        rows.append(
+            "<tr>"
+            f"<td style='padding:9px 6px;border-bottom:1px solid #e2e8f0;color:{color};font-size:12px;font-weight:bold'>{html_escape(level)}</td>"
+            f"<td style='padding:9px 6px;border-bottom:1px solid #e2e8f0;color:#1e293b;font-size:13px;line-height:1.5;overflow-wrap:anywhere'>{html_escape(message)}{variant_label}</td>"
+            f"<td style='padding:9px 6px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-size:13px;font-weight:bold;text-align:center'>{len(timestamps)}</td>"
+            f"<td style='padding:9px 6px;border-bottom:1px solid #e2e8f0;color:#475569;font-size:11px;line-height:1.5'>{html_escape(period)}</td>"
+            "</tr>"
+        )
+        text_rows.append(f"- {level} x{len(timestamps)} ({period}, {variant_count} détail(s)): {message}")
 
-    interval_h = mail_cfg.get("mail_digest_hours", 4)
-    html = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:0;background:#0f172a;font-family:'Segoe UI',sans-serif;color:#e2e8f0">
-<div style="max-width:680px;margin:0 auto;padding:24px">
-  <div style="background:#1a2744;border-left:4px solid #6366f1;border-radius:10px;padding:20px 24px;margin-bottom:20px">
-    <div style="font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">DIGEST SOC — {hostname}</div>
-    <div style="font-size:22px;font-weight:800;color:#e2e8f0;margin:6px 0">📬 {n} événement(s) — {interval_h}h</div>
-    <div style="font-size:12px;color:#94a3b8">{ts_start} → {ts_end}</div>
-    <div style="display:flex;gap:16px;margin-top:12px">
-      <span style="background:#7f1d1d;color:#fca5a5;padding:3px 10px;border-radius:5px;font-size:12px">🚨 {critiques} critique(s)</span>
-      <span style="background:#78350f;color:#fde68a;padding:3px 10px;border-radius:5px;font-size:12px">⚠️ {avertissements} avertissement(s)</span>
-    </div>
-  </div>
-  <div style="background:#1e293b;border-radius:10px;overflow:hidden;margin-bottom:16px">
-    <table style="width:100%;border-collapse:collapse">
-      <thead><tr>
-        <th style="padding:8px;background:#0f172a;text-align:left;font-size:11px;color:#64748b;border:1px solid #334155">Heure</th>
-        <th style="padding:8px;background:#0f172a;text-align:left;font-size:11px;color:#64748b;border:1px solid #334155">Niveau</th>
-        <th style="padding:8px;background:#0f172a;text-align:left;font-size:11px;color:#64748b;border:1px solid #334155">Événement</th>
-      </tr></thead>
-      <tbody>{rows}</tbody>
-    </table>
-  </div>
-  <div style="text-align:center;font-size:10px;color:#334155">ViaDigiTech SOC IA — digest toutes les {interval_h}h · {now.strftime('%d/%m/%Y %H:%M')}</div>
-</div></body></html>"""
+    stamps = [str(event.get("ts", "")) for event in events if event.get("ts")]
+    period_start = min(stamps)[:16].replace("T", " ") if stamps else ""
+    period_end = max(stamps)[:16].replace("T", " ") if stamps else ""
+    messages = " ".join(str(event.get("message", "")).lower() for event in events)
+    recommendation = "Examiner les événements prioritaires et les actions dans le dashboard."
+    if "disque" in messages or "disk" in messages:
+        recommendation = "Vérifier l'espace disque et identifier les répertoires volumineux avant toute purge."
+    elif "cpu" in messages or "ram" in messages:
+        recommendation = "Vérifier la durée de la hausse et les processus consommateurs avant d'intervenir."
+    elif "ssh" in messages or "ban" in messages:
+        recommendation = "Examiner les IP récurrentes, le contexte TI et les décisions de bannissement."
 
-    subject = f"[SOC Digest] {n} événement(s) sur {interval_h}h — {now.strftime('%d/%m %H:%M')}"
+    dashboard_url = "https://graph.viadigitech.com/soc/"
+    safe_host = html_escape(str(hostname))
+    safe_period = html_escape(f"{period_start} - {period_end}")
+    total = len(events)
+    subject = f"[SOC] {critical_count} critique(s), {total} événement(s) — {hostname}"
+    html_body = f"""<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#172033">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9"><tr><td align="center" style="padding:18px 8px">
+<table role="presentation" width="640" cellspacing="0" cellpadding="0" style="width:100%;max-width:640px;background:#fff;border:1px solid #dbe3ee">
+<tr><td style="padding:22px 24px;background:#101a2b;border-bottom:4px solid #14b8a6;color:#fff"><div style="font-size:11px;font-weight:bold;color:#99f6e4">VIADIGITECH SOC · DIGEST {interval_h} H</div><div style="font-size:22px;line-height:1.3;font-weight:bold;margin-top:7px">{total} événement(s) à examiner</div><div style="font-size:13px;line-height:1.5;color:#cbd5e1;margin-top:5px">{safe_host} · {safe_period}</div></td></tr>
+<tr><td style="padding:18px 24px 8px"><div style="font-size:15px;font-weight:bold;margin-bottom:9px">Vue d'ensemble</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:10px;background:#fff1f0;border:1px solid #fecaca;color:#991b1b;font-size:13px;font-weight:bold">{critical_count} critique(s)</td><td width="8"></td><td style="padding:10px;background:#fffbeb;border:1px solid #fde68a;color:#854d0e;font-size:13px;font-weight:bold">{warning_count} avertissement(s)</td><td width="8"></td><td style="padding:10px;background:#f8fafc;border:1px solid #cbd5e1;color:#334155;font-size:13px;font-weight:bold">{len(groups)} groupe(s)</td></tr></table></td></tr>
+<tr><td style="padding:13px 24px;background:#f8fafc"><div style="font-size:13px;font-weight:bold;margin-bottom:5px">Prochaine vérification</div><div style="font-size:13px;line-height:1.6;color:#334155">{html_escape(recommendation)}</div></td></tr>
+<tr><td style="padding:18px 24px 8px"><div style="font-size:15px;font-weight:bold;margin-bottom:9px">Incidents regroupés</div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;table-layout:fixed"><thead><tr><th align="left" style="width:74px;padding:7px;background:#eaf0f6;color:#334155;font-size:11px">NIVEAU</th><th align="left" style="padding:7px;background:#eaf0f6;color:#334155;font-size:11px">ÉVÉNEMENT</th><th align="center" style="width:42px;padding:7px;background:#eaf0f6;color:#334155;font-size:11px">NB</th><th align="left" style="width:105px;padding:7px;background:#eaf0f6;color:#334155;font-size:11px">PÉRIODE</th></tr></thead><tbody>{''.join(rows)}</tbody></table></td></tr>
+<tr><td align="center" style="padding:18px 24px"><a href="{dashboard_url}" style="display:inline-block;padding:12px 18px;background:#0f766e;color:#fff;text-decoration:none;font-size:14px;font-weight:bold">Ouvrir le dashboard SOC</a></td></tr>
+<tr><td style="padding:12px 24px;border-top:1px solid #e2e8f0;color:#64748b;font-size:11px;line-height:1.5">Synthèse déterministe · CPU {sys_metrics.get('cpu', 0):.1f}% · RAM {sys_metrics.get('ram', 0):.1f}% · disque {sys_metrics.get('disk', 0):.1f}%<br>ViaDigiTech SOC · {safe_host} · {html_escape(now.strftime('%d/%m/%Y à %H:%M'))}</td></tr>
+</table></td></tr></table></body></html>"""
+    text_body = (
+        f"ViaDigiTech SOC — Digest de {interval_h} h\nHôte : {hostname}\nPériode : {period_start} - {period_end}\n"
+        f"{critical_count} critique(s), {warning_count} avertissement(s), {total} événement(s).\n\n"
+        f"Prochaine vérification : {recommendation}\n\nIncidents regroupés :\n"
+        + "\n".join(text_rows) + f"\n\nDashboard SOC : {dashboard_url}"
+    )
+    return subject, html_body, text_body
+
+def send_digest_mail(events, sys_metrics, mail_cfg):
+    """Send the digest as HTML with a plain-text alternative."""
+    subject, html_body, text_body = build_digest_email(events, sys_metrics, mail_cfg)
     try:
         msg = MIMEMultipart("alternative")
-        msg["From"]    = MAIL_FROM
-        msg["To"]      = ", ".join(MAIL_TO)
+        msg["From"] = MAIL_FROM
+        msg["To"] = ", ".join(MAIL_TO)
         msg["Subject"] = subject
-        msg.attach(MIMEText(html, "html", "utf-8"))
-        with smtplib.SMTP("localhost") as s:
-            s.sendmail(MAIL_FROM, MAIL_TO, msg.as_string())
-        print(f"[Digest] Mail digest envoyé : {n} événements sur {interval_h}h")
+        msg.attach(MIMEText(text_body, "plain", "utf-8"))
+        msg.attach(MIMEText(html_body, "html", "utf-8"))
+        with smtplib.SMTP("localhost") as smtp:
+            smtp.sendmail(MAIL_FROM, MAIL_TO, msg.as_string())
+        print(f"[Digest] Mail digest envoyé : {len(events)} événements sur {mail_cfg.get('mail_digest_hours', 4)}h")
     except Exception as e:
         print(f"[Digest] Erreur envoi digest : {e}")
 
@@ -816,12 +941,32 @@ Maximum 100 mots. Pas de formule de politesse."""
         )
         return r.json().get("response", "").strip()
     except Exception as e:
-        return f"[Analyse IA indisponible : {e}]"
+        print(f"[Ollama] Analyse indisponible, synthèse déterministe utilisée : {e}")
+        return None
 
 
 # ─────────────────────────────────────────
 # ALERTE MAIL
 # ─────────────────────────────────────────
+
+def deterministic_alert_summary(alertes, sys_metrics, ssh_fails, new_bans):
+    """Return an operator-oriented fallback without relying on an LLM."""
+    messages = " ".join(str(alert.get("message", "")).lower() for alert in alertes)
+    if "disque" in messages or "disk" in messages:
+        action = "Vérifier l'espace disque et identifier les répertoires volumineux avant toute purge."
+    elif "cpu" in messages or "ram" in messages:
+        action = "Vérifier la durée de la hausse et les processus consommateurs avant d'intervenir."
+    elif "ssh" in messages or "ban" in messages or ssh_fails or new_bans:
+        action = "Examiner les IP récurrentes, le contexte TI et les décisions de bannissement."
+    else:
+        action = "Examiner les alertes et les actions associées dans le dashboard SOC."
+    return (
+        f"Diagnostic : {len(alertes)} alerte(s), dont "
+        f"{sum(alert.get('niveau') == 'CRITIQUE' for alert in alertes)} critique(s).\n"
+        f"Contexte : CPU {sys_metrics['cpu']:.1f}%, RAM {sys_metrics['ram']:.1f}%, "
+        f"disque {sys_metrics['disk']:.1f}%, {ssh_fails} échec(s) SSH, {len(new_bans)} nouveau(x) ban(s).\n"
+        f"Action recommandée : {action}"
+    )
 
 def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None, ai_analysis=None):
     now = datetime.now()
@@ -830,16 +975,16 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
 
     # Couleur header selon gravité
     has_critical = any(a["niveau"] == "CRITIQUE" for a in alertes)
-    header_bg    = "#7f1d1d" if has_critical else "#78350f"
-    header_border = "#ef4444" if has_critical else "#f59e0b"
-    header_color  = "#fca5a5" if has_critical else "#fde68a"
+    header_bg    = "#fff1f0" if has_critical else "#fffbeb"
+    header_border = "#fecaca" if has_critical else "#fde68a"
+    header_color  = "#991b1b" if has_critical else "#854d0e"
     icon = "🚨" if has_critical else "⚠️"
 
     # Lignes alertes
     rows = ""
     for a in alertes:
-        color = "#ef4444" if a["niveau"] == "CRITIQUE" else "#f59e0b"
-        rows += f"<tr><td style='padding:8px;border:1px solid #334155;color:{color};font-weight:bold;width:120px'>{a['niveau']}</td><td style='padding:8px;border:1px solid #334155'>{a['message']}</td></tr>"
+        color = "#b42318" if a["niveau"] == "CRITIQUE" else "#854d0e"
+        rows += f"<tr><td style='padding:8px;border:1px solid #cbd5e1;color:{color};font-weight:bold;width:120px'>{html_escape(str(a['niveau']))}</td><td style='padding:8px;border:1px solid #cbd5e1;overflow-wrap:anywhere;color:#172033'>{html_escape(str(a['message']))}</td></tr>"
 
     # Section actions AbuseIPDB
     actions_html = ""
@@ -848,20 +993,20 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
         for a in actions:
             info = a.get("info", {})
             if a["action"] == "BAN_AUTO":
-                badge = "<span style='background:#dc2626;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px'>BAN AUTO</span>"
+                badge = "<span style='background:#b42318;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px'>BAN AUTO</span>"
             elif a["action"] == "DRYRUN_BAN":
-                badge = "<span style='background:#d97706;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px'>DRY-RUN</span>"
+                badge = "<span style='background:#854d0e;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px'>DRY-RUN</span>"
             else:
-                badge = "<span style='background:#334155;color:#94a3b8;padding:2px 8px;border-radius:4px;font-size:11px'>SURVEILLE</span>"
+                badge = "<span style='background:#334155;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px'>SURVEILLE</span>"
             tor = " 🧅 TOR" if info.get("isTor") else ""
             action_rows += f"""<tr>
-              <td style='padding:7px;border:1px solid #334155;font-family:monospace;font-size:12px'>{a['ip']}</td>
-              <td style='padding:7px;border:1px solid #334155;text-align:center'><b style='color:#f87171'>{a['score']}%</b></td>
-              <td style='padding:7px;border:1px solid #334155;font-size:12px'>{info.get('country','?')} — {info.get('isp','?')}{tor}</td>
-              <td style='padding:7px;border:1px solid #334155'>{badge}</td>
+                            <td style='padding:7px;border:1px solid #cbd5e1;font-family:monospace;font-size:12px;color:#172033'>{html_escape(str(a['ip']))}</td>
+                            <td style='padding:7px;border:1px solid #cbd5e1;text-align:center'><b style='color:#b42318'>{html_escape(str(a['score']))}%</b></td>
+                            <td style='padding:7px;border:1px solid #cbd5e1;font-size:12px;color:#172033'>{html_escape(str(info.get('country','?')))} — {html_escape(str(info.get('isp','?')))}{tor}</td>
+              <td style='padding:7px;border:1px solid #cbd5e1'>{badge}</td>
             </tr>"""
         actions_html = f"""<div class="card">
-  <div style="font-weight:bold;color:#a5b4fc;margin-bottom:10px">🔍 Analyse AbuseIPDB</div>
+    <div style="font-weight:bold;color:#4338ca;margin-bottom:10px">🔍 Analyse AbuseIPDB</div>
   <table><thead><tr><th>IP</th><th>Score</th><th>Origine</th><th>Action</th></tr></thead>
   <tbody>{action_rows}</tbody></table>
 </div>"""
@@ -869,9 +1014,9 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
     # Top IPs
     top_ip_rows = ""
     for ip, count in top_ips.most_common(5):
-        top_ip_rows += f"<tr><td style='padding:6px;border:1px solid #334155;font-family:monospace;font-size:12px'>{ip}</td><td style='padding:6px;border:1px solid #334155;text-align:right'>{count}</td></tr>"
+        top_ip_rows += f"<tr><td style='padding:6px;border:1px solid #cbd5e1;font-family:monospace;font-size:12px;color:#172033'>{html_escape(str(ip))}</td><td style='padding:6px;border:1px solid #cbd5e1;text-align:right;color:#172033'>{int(count)}</td></tr>"
 
-    bans_str = " &nbsp;·&nbsp; ".join(new_bans[:10]) if new_bans else "Aucun"
+    bans_str = "<br>".join(html_escape(str(ip)) for ip in new_bans[:10]) if new_bans else "Aucun"
 
     # Audit récent
     audit_rows = ""
@@ -882,35 +1027,35 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
             parts = line.strip().split(",", 4)
             if len(parts) >= 4:
                 ts = parts[0][11:16]  # HH:MM
-                audit_rows += f"<tr><td style='padding:5px;border:1px solid #1e2035;color:#64748b;font-size:11px'>{ts}</td><td style='padding:5px;border:1px solid #1e2035;font-family:monospace;font-size:11px'>{parts[1]}</td><td style='padding:5px;border:1px solid #1e2035;font-size:11px'>{parts[2]}</td><td style='padding:5px;border:1px solid #1e2035;font-size:11px'>{parts[3]}%</td></tr>"
+                audit_rows += f"<tr><td style='padding:5px;border:1px solid #e2e8f0;color:#475569;font-size:11px'>{html_escape(ts)}</td><td style='padding:5px;border:1px solid #e2e8f0;font-family:monospace;font-size:11px;color:#172033'>{html_escape(parts[1])}</td><td style='padding:5px;border:1px solid #e2e8f0;font-size:11px;color:#172033'>{html_escape(parts[2])}</td><td style='padding:5px;border:1px solid #e2e8f0;font-size:11px;color:#172033'>{html_escape(parts[3])}%</td></tr>"
 
-    # Bloc analyse IA
-    ai_html = ""
-    if ai_analysis:
-        ai_formatted = ai_analysis.replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
-        ai_html = f"""<div class="card" style="border-left:3px solid #818cf8">
-  <div style="font-weight:bold;color:#a5b4fc;margin-bottom:10px">🤖 Analyse IA · qwen2.5:3b</div>
-  <div style="background:#0f1117;border:1px solid #2d3154;border-radius:8px;padding:14px;font-size:13px;line-height:1.75;color:#e2e8f0">{ai_formatted}</div>
+    # AI output is advisory only; deterministic summary is always available.
+    summary_label = "Analyse IA consultative · qwen2.5:3b" if ai_analysis else "Synthèse déterministe"
+    summary_text = ai_analysis or deterministic_alert_summary(alertes, sys_metrics, ssh_fails, new_bans)
+    summary_formatted = html_escape(str(summary_text)).replace("\n", "<br>").replace("  ", "&nbsp;&nbsp;")
+    ai_html = f"""<div class="card" style="border-left:3px solid #14b8a6">
+    <div style="font-weight:bold;color:#4338ca;margin-bottom:10px">🧭 {summary_label}</div>
+    <div style="background:#eff6ff;border:1px solid #c7d2fe;border-radius:8px;padding:14px;font-size:13px;line-height:1.75;color:#172033">{summary_formatted}</div>
 </div>"""
 
     html = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8">
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-  body {{ font-family: -apple-system, sans-serif; background: #0f1117; color: #e2e8f0; margin: 0; padding: 16px; }}
-  .card {{ background: #1a1f2e; border: 1px solid #2d3154; border-radius: 10px; padding: 18px; margin-bottom: 14px; }}
+    body {{ font-family: -apple-system, sans-serif; background: #f1f5f9; color: #172033; margin: 0; padding: 16px; }}
+    .card {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 18px; margin-bottom: 14px; }}
   table {{ border-collapse: collapse; width: 100%; font-size: 13px; }}
-  th {{ background: #1e2035; padding: 8px; border: 1px solid #334155; text-align: left; color: #a5b4fc; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }}
+    th {{ background: #eaf0f6; padding: 8px; border: 1px solid #cbd5e1; text-align: left; color: #334155; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }}
 </style>
 </head><body>
 <div style="max-width:660px;margin:auto">
 
 <div style="background:{header_bg};border:2px solid {header_border};border-radius:10px;padding:16px;margin-bottom:14px">
-  <div style="font-size:17px;font-weight:bold;color:{header_color}">{icon} ALERTE SOC — {hostname}</div>
-  <div style="color:{header_color};font-size:12px;margin-top:4px;opacity:.85">{now.strftime('%d/%m/%Y %H:%M:%S')} &nbsp;·&nbsp; {len(alertes)} alerte(s) &nbsp;·&nbsp; mode <b>{"AUTO-BAN" if AUTO_BAN_MODE == "auto" else "DRY-RUN"}</b></div>
+    <div style="font-size:17px;font-weight:bold;color:{header_color}">{icon} ALERTE SOC — {html_escape(hostname)}</div>
+    <div style="color:{header_color};font-size:12px;margin-top:4px;opacity:.85">{now.strftime('%d/%m/%Y %H:%M:%S')} &nbsp;·&nbsp; {len(alertes)} alerte(s) &nbsp;·&nbsp; mode <b>{"AUTO-BAN" if AUTO_BAN_MODE == "auto" else "DRY-RUN"}</b></div>
 </div>
 
 <div class="card">
-  <div style="font-weight:bold;color:#a5b4fc;margin-bottom:10px">Alertes</div>
+    <div style="font-weight:bold;color:#4338ca;margin-bottom:10px">Alertes</div>
   <table><thead><tr><th style="width:110px">Niveau</th><th>Détail</th></tr></thead>
   <tbody>{rows}</tbody></table>
 </div>
@@ -920,25 +1065,26 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
 {actions_html}
 
 <div class="card">
-  <div style="font-weight:bold;color:#a5b4fc;margin-bottom:10px">Métriques système</div>
+    <div style="font-weight:bold;color:#4338ca;margin-bottom:10px">Métriques système</div>
   <table><thead><tr><th>Indicateur</th><th>Valeur</th><th>Seuil</th><th>Statut</th></tr></thead>
   <tbody>
-    <tr><td style='padding:6px;border:1px solid #334155'>CPU</td><td style='padding:6px;border:1px solid #334155'>{sys_metrics['cpu']:.1f}%</td><td style='padding:6px;border:1px solid #334155'>{SEUILS['cpu_percent']}%</td><td style='padding:6px;border:1px solid #334155;color:{"#ef4444" if sys_metrics["cpu"] >= SEUILS["cpu_percent"] else "#22c55e"}'>{"⚠ Critique" if sys_metrics["cpu"] >= SEUILS["cpu_percent"] else "✓ Normal"}</td></tr>
-    <tr><td style='padding:6px;border:1px solid #334155'>RAM</td><td style='padding:6px;border:1px solid #334155'>{sys_metrics['ram']:.1f}%</td><td style='padding:6px;border:1px solid #334155'>{SEUILS['ram_percent']}%</td><td style='padding:6px;border:1px solid #334155;color:{"#ef4444" if sys_metrics["ram"] >= SEUILS["ram_percent"] else "#22c55e"}'>{"⚠ Critique" if sys_metrics["ram"] >= SEUILS["ram_percent"] else "✓ Normal"}</td></tr>
-    <tr><td style='padding:6px;border:1px solid #334155'>Disque</td><td style='padding:6px;border:1px solid #334155'>{sys_metrics['disk']:.1f}%</td><td style='padding:6px;border:1px solid #334155'>{SEUILS['disk_percent']}%</td><td style='padding:6px;border:1px solid #334155;color:{"#ef4444" if sys_metrics["disk"] >= SEUILS["disk_percent"] else "#22c55e"}'>{"⚠ Critique" if sys_metrics["disk"] >= SEUILS["disk_percent"] else "✓ Normal"}</td></tr>
-    <tr><td style='padding:6px;border:1px solid #334155'>SSH échecs (15min)</td><td style='padding:6px;border:1px solid #334155'>{ssh_fails}</td><td style='padding:6px;border:1px solid #334155'>{SEUILS["ssh_fails"]}</td><td style='padding:6px;border:1px solid #334155;color:{"#ef4444" if ssh_fails >= SEUILS["ssh_fails"] else "#22c55e"}'>{"⚠ Critique" if ssh_fails >= SEUILS["ssh_fails"] else "✓ Normal"}</td></tr>
-    <tr><td style='padding:6px;border:1px solid #334155'>Nouveaux bans (15min)</td><td style='padding:6px;border:1px solid #334155'>{len(new_bans)}</td><td style='padding:6px;border:1px solid #334155'>{SEUILS["new_bans"]}</td><td style='padding:6px;border:1px solid #334155;color:{"#ef4444" if len(new_bans) >= SEUILS["new_bans"] else "#22c55e"}'>{"⚠ Critique" if len(new_bans) >= SEUILS["new_bans"] else "✓ Normal"}</td></tr>
+    <tr><td style='padding:6px;border:1px solid #cbd5e1'>CPU</td><td style='padding:6px;border:1px solid #cbd5e1'>{sys_metrics['cpu']:.1f}%</td><td style='padding:6px;border:1px solid #cbd5e1'>{SEUILS['cpu_percent']}%</td><td style='padding:6px;border:1px solid #cbd5e1;color:{"#b42318" if sys_metrics["cpu"] >= SEUILS["cpu_percent"] else "#15803d"}'>{"⚠ Critique" if sys_metrics["cpu"] >= SEUILS["cpu_percent"] else "✓ Normal"}</td></tr>
+    <tr><td style='padding:6px;border:1px solid #cbd5e1'>RAM</td><td style='padding:6px;border:1px solid #cbd5e1'>{sys_metrics['ram']:.1f}%</td><td style='padding:6px;border:1px solid #cbd5e1'>{SEUILS['ram_percent']}%</td><td style='padding:6px;border:1px solid #cbd5e1;color:{"#b42318" if sys_metrics["ram"] >= SEUILS["ram_percent"] else "#15803d"}'>{"⚠ Critique" if sys_metrics["ram"] >= SEUILS["ram_percent"] else "✓ Normal"}</td></tr>
+    <tr><td style='padding:6px;border:1px solid #cbd5e1'>Disque</td><td style='padding:6px;border:1px solid #cbd5e1'>{sys_metrics['disk']:.1f}%</td><td style='padding:6px;border:1px solid #cbd5e1'>{SEUILS['disk_percent']}%</td><td style='padding:6px;border:1px solid #cbd5e1;color:{"#b42318" if sys_metrics["disk"] >= SEUILS["disk_percent"] else "#15803d"}'>{"⚠ Critique" if sys_metrics["disk"] >= SEUILS["disk_percent"] else "✓ Normal"}</td></tr>
+    <tr><td style='padding:6px;border:1px solid #cbd5e1'>SSH échecs (15min)</td><td style='padding:6px;border:1px solid #cbd5e1'>{ssh_fails}</td><td style='padding:6px;border:1px solid #cbd5e1'>{SEUILS["ssh_fails"]}</td><td style='padding:6px;border:1px solid #cbd5e1;color:{"#b42318" if ssh_fails >= SEUILS["ssh_fails"] else "#15803d"}'>{"⚠ Critique" if ssh_fails >= SEUILS["ssh_fails"] else "✓ Normal"}</td></tr>
+    <tr><td style='padding:6px;border:1px solid #cbd5e1'>Nouveaux bans (15min)</td><td style='padding:6px;border:1px solid #cbd5e1'>{len(new_bans)}</td><td style='padding:6px;border:1px solid #cbd5e1'>{SEUILS["new_bans"]}</td><td style='padding:6px;border:1px solid #cbd5e1;color:{"#b42318" if len(new_bans) >= SEUILS["new_bans"] else "#15803d"}'>{"⚠ Critique" if len(new_bans) >= SEUILS["new_bans"] else "✓ Normal"}</td></tr>
   </tbody></table>
 </div>
 
-{"" if not top_ips else f'<div class="card"><div style="font-weight:bold;color:#a5b4fc;margin-bottom:10px">Top IPs attaquantes (15min)</div><table><thead><tr><th>IP</th><th style="text-align:right">Tentatives</th></tr></thead><tbody>' + top_ip_rows + '</tbody></table></div>'}
+{"" if not top_ips else f'<div class="card"><div style="font-weight:bold;color:#4338ca;margin-bottom:10px">Top IPs attaquantes (15min)</div><table><thead><tr><th>IP</th><th style="text-align:right">Tentatives</th></tr></thead><tbody>' + top_ip_rows + '</tbody></table></div>'}
 
-{"" if not new_bans else f'<div class="card"><div style="font-weight:bold;color:#a5b4fc;margin-bottom:6px">Nouveaux bans Fail2Ban (15min)</div><div style="font-size:12px;color:#94a3b8;font-family:monospace;line-height:1.8">{bans_str}</div></div>'}
+{"" if not new_bans else f'<div class="card"><div style="font-weight:bold;color:#4338ca;margin-bottom:6px">Nouveaux bans Fail2Ban (15min)</div><div style="font-size:12px;color:#475569;font-family:monospace;line-height:1.8">{bans_str}</div></div>'}
 
-{("" if not audit_rows else '<div class="card"><div style="font-weight:bold;color:#a5b4fc;margin-bottom:8px">Journal audit (dernières actions)</div><table><thead><tr><th>Heure</th><th>IP</th><th>Action</th><th>Score</th></tr></thead><tbody>' + audit_rows + '</tbody></table></div>')}
+{("" if not audit_rows else '<div class="card"><div style="font-weight:bold;color:#4338ca;margin-bottom:8px">Journal audit (dernières actions)</div><table><thead><tr><th>Heure</th><th>IP</th><th>Action</th><th>Score</th></tr></thead><tbody>' + audit_rows + '</tbody></table></div>')}
 
-<div style="text-align:center;font-size:11px;color:#334155;margin-top:6px;padding-top:10px;border-top:1px solid #1e2035">
-  ViaDigiTech AI SecOps · {hostname} · détecteur 15min · AbuseIPDB enrichi
+<div style="text-align:center;font-size:11px;color:#475569;margin-top:6px;padding-top:10px;border-top:1px solid #cbd5e1">
+    <a href="https://graph.viadigitech.com/soc/" style="display:inline-block;padding:9px 14px;background:#0f766e;color:#fff;text-decoration:none;border-radius:5px;font-weight:700">Ouvrir le dashboard SOC</a><br>
+    ViaDigiTech AI SecOps · {html_escape(hostname)} · détecteur 15min · AbuseIPDB enrichi
 </div>
 
 </div></body></html>"""
@@ -946,10 +1092,23 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
     # Sujet adapté au contenu
     bans_auto = sum(1 for a in actions if a["action"] == "BAN_AUTO")
     subject_detail = f"{bans_auto} IP(s) bannies" if bans_auto else f"{len(alertes)} événement(s)"
+    severity_label = "CRITIQUE" if has_critical else "AVERTISSEMENT"
+    text_alerts = "\n".join(f"[{a['niveau']}] {a['message']}" for a in alertes)
+    text_body = (
+        f"ALERTE SOC — {hostname}\n{now.strftime('%d/%m/%Y %H:%M:%S')} · {len(alertes)} alerte(s)\n\n"
+        f"{text_alerts}\n\nCPU {sys_metrics['cpu']:.1f}% · RAM {sys_metrics['ram']:.1f}% · Disque {sys_metrics['disk']:.1f}%\n"
+        f"Échecs SSH (15 min): {ssh_fails} · Nouveaux bans: {len(new_bans)}\nDashboard SOC: https://graph.viadigitech.com/soc/"
+    )
+    if top_ips:
+        text_body += "\n\nTop IPs attaquantes:\n" + "\n".join(
+            f"- {ip}: {count} tentative(s)" for ip, count in top_ips.most_common(5)
+        )
+    text_body += f"\n\n{summary_label}:\n{summary_text}"
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"{icon} SOC {hostname} — {subject_detail}"
+    msg["Subject"] = f"{icon} SOC {severity_label} {html_escape(hostname)} — {subject_detail}"
     msg["From"]    = MAIL_FROM
     msg["To"]      = ", ".join(MAIL_TO)
+    msg.attach(MIMEText(text_body, "plain", "utf-8"))
     msg.attach(MIMEText(html, "html", "utf-8"))
     with smtplib.SMTP("localhost", 25, timeout=15) as s:
         s.sendmail(MAIL_FROM, MAIL_TO, msg.as_string())
@@ -1023,33 +1182,15 @@ def main():
             alertes_to_send = alertes
 
         if alertes_to_send:
-            # Vérifier les types d'alertes activés
-            alert_types = _alert_type(alertes_to_send, actions)
-            mail_enabled = is_mail_type_enabled(mail_cfg, alert_types)
-            mail_mode = mail_cfg.get("mail_mode", "immediate")
-
-            if not mail_enabled:
-                print(f"[{now:%H:%M:%S}] {len(alertes_to_send)} alerte(s) → type désactivé dans config mail")
-            elif mail_mode == "digest":
-                append_to_digest(alertes_to_send, actions, sys_metrics)
-                flushed = flush_digest_if_ready(mail_cfg, sys_metrics, ssh_fails, top_ips, new_bans)
-                if not flushed:
-                    buf_count = 0
-                    try:
-                        with open(DIGEST_BUFFER_FILE) as _bf:
-                            buf_count = len(json.load(_bf).get("events", []))
-                    except Exception:
-                        pass
-                    print(f"[{now:%H:%M:%S}] {len(alertes_to_send)} alerte(s) → mode digest, buffer={buf_count} événements")
-            else:
-                if is_report_running():
-                    print(f"[{now:%H:%M:%S}] {len(alertes_to_send)} alerte(s) → report.py actif, analyse IA skippée (contention CPU)")
-                    ai_analysis = None
-                else:
-                    print(f"[{now:%H:%M:%S}] {len(alertes_to_send)} alerte(s) → analyse IA + envoi mail...")
-                    ai_analysis = ollama_alert_analysis(alertes_to_send, sys_metrics, ssh_fails, new_bans, actions)
-                send_alert(alertes_to_send, sys_metrics, ssh_fails, top_ips, new_bans, actions, ai_analysis)
-                print(f"[{now:%H:%M:%S}] Alerte envoyée à {MAIL_TO}")
+            dispatch_alert_emails(
+                alertes_to_send,
+                mail_cfg,
+                sys_metrics,
+                ssh_fails,
+                top_ips,
+                new_bans,
+                actions,
+            )
         else:
             print(f"[{now:%H:%M:%S}] {len(alertes)} alerte(s) filtrée(s) (niveau: {notif_level})")
         # Telegram toujours sur les critiques, indépendamment du filtre mail

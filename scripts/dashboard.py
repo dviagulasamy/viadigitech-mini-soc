@@ -1148,7 +1148,7 @@ tr:last-child td{{border-bottom:none}}
 
 /* ── Géo map ── */
 #geomap{{height:460px;border-radius:10px;background:var(--bg)}}
-.leaflet-tile{{filter:brightness(0.5) saturate(0.3)}}
+.leaflet-tile{{filter:none}}
 .leaflet-container{{background:var(--bg)}}
 .leaflet-popup-content-wrapper{{background:#1e2942;border:1px solid var(--border2);color:var(--text);border-radius:10px}}
 .leaflet-popup-tip{{background:#1e2942}}
@@ -1306,7 +1306,29 @@ tr:last-child td{{border-bottom:none}}
 .notif-panel-actions{{display:flex;align-items:center;gap:8px}}
 .notif-filter-bar{{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0}}
 .notif-filter-btn{{font-size:11px;padding:3px 9px;border-radius:10px;border:1px solid var(--border2);background:none;color:var(--muted);cursor:pointer;transition:all .15s}}
+.notif-filter-btn:focus-visible,.notif-investigate:focus-visible{{outline:2px solid #67e8f9;outline-offset:2px}}
 .notif-filter-btn.active{{background:var(--accent);border-color:var(--accent);color:#fff}}
+.notif-view-tabs{{display:flex;padding:8px 16px 0;gap:6px;border-bottom:1px solid var(--border);flex-shrink:0}}
+.notif-view-tab{{flex:1;background:none;border:0;border-bottom:2px solid transparent;padding:8px 6px;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer}}
+.notif-view-tab.active{{color:var(--text);border-bottom-color:var(--accent)}}
+.incident-filter-bar{{padding:9px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;flex-shrink:0}}
+.incident-filter{{flex:1;min-width:0;background:var(--bg3);border:1px solid var(--border2);border-radius:5px;color:var(--text);padding:6px;font-size:11px}}
+.incident-card{{margin:8px 12px;padding:12px;background:var(--bg2);border:1px solid var(--border);border-left:3px solid var(--muted);border-radius:6px}}
+.incident-card.critical{{border-left-color:#b42318}}.incident-card.warning{{border-left-color:#854d0e}}
+.incident-card-head{{display:flex;justify-content:space-between;gap:8px;align-items:center}}
+.incident-ip{{font:600 12px ui-monospace,monospace;color:var(--text);overflow-wrap:anywhere}}
+.incident-meta{{margin-top:7px;color:var(--muted);font-size:11px;line-height:1.5}}
+.incident-status-badge{{font-size:10px;color:#334155;background:#e8edf4;border-radius:10px;padding:3px 7px;white-space:nowrap}}
+.incident-card-actions{{display:flex;gap:6px;margin-top:8px}}
+.incident-action-btn{{background:transparent;border:1px solid var(--border2);border-radius:4px;color:var(--accent-light);padding:5px 8px;font-size:10px;cursor:pointer}}
+.incident-detail{{padding:12px}}
+.incident-detail textarea{{width:100%;min-height:72px;resize:vertical;background:var(--bg3);border:1px solid var(--border2);border-radius:5px;color:var(--text);padding:8px;font:12px inherit}}
+.incident-event{{padding:8px 0;border-bottom:1px solid var(--border);font-size:11px;line-height:1.5;overflow-wrap:anywhere}}
+.incident-event:last-child{{border-bottom:0}}
+.incident-score{{margin:10px 0;padding:10px;background:var(--bg3);border:1px solid var(--border);border-radius:5px;color:var(--text);font-size:11px}}
+.incident-score-row{{display:flex;justify-content:space-between;gap:8px;padding:3px 0}}
+.incident-score-note{{margin-top:7px;padding-top:7px;border-top:1px solid var(--border);color:var(--muted);line-height:1.5}}
+.incident-detail :focus-visible{{outline:2px solid #67e8f9;outline-offset:2px}}
 .notif-list{{flex:1;overflow-y:auto;padding:8px 0}}
 .notif-list::-webkit-scrollbar{{width:4px}}.notif-list::-webkit-scrollbar-track{{background:transparent}}.notif-list::-webkit-scrollbar-thumb{{background:#334155;border-radius:2px}}
 .notif-item{{padding:10px 16px;border-bottom:1px solid rgba(51,65,85,.4);cursor:default;transition:background .1s;display:flex;gap:10px;align-items:flex-start}}
@@ -1319,7 +1341,16 @@ tr:last-child td{{border-bottom:none}}
 .notif-dot{{width:8px;height:8px;border-radius:50%;flex-shrink:0;margin-top:5px}}
 .notif-dot.ban-auto{{background:#ef4444}}.notif-dot.ban-temp{{background:#f59e0b}}.notif-dot.honeypot{{background:#a855f7}}.notif-dot.low-slow{{background:#06b6d4}}.notif-dot.surveille{{background:#475569}}.notif-dot.system{{background:#6366f1}}
 .notif-content{{flex:1;min-width:0}}
-.notif-action{{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px}}
+.notif-action{{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px;display:flex;align-items:center;justify-content:space-between;gap:8px}}
+.notif-count-badge{{flex-shrink:0;padding:2px 6px;border-radius:10px;background:#1e293b;border:1px solid #475569;color:#cbd5e1;font-size:10px;font-weight:600;text-transform:none;letter-spacing:0}}
+.notif-severity{{flex-shrink:0;font-size:9px;font-weight:700;padding:2px 5px;border-radius:4px;background:#1e293b;color:#cbd5e1}}
+.notif-severity.critical{{background:#7f1d1d;color:#fecaca}}.notif-severity.warning{{background:#78350f;color:#fde68a}}
+.notif-investigate{{margin-top:6px;padding:3px 7px;border:1px solid #475569;border-radius:4px;background:transparent;color:#67e8f9;font-size:10px;cursor:pointer}}
+body.theme-light .notif-count-badge{{background:#e8edf4;border-color:#b8c4d4;color:#334155}}
+body.theme-light .notif-severity{{background:#e8edf4;color:#334155}}
+body.theme-light .notif-severity.critical{{background:#7f1d1d;color:#fecaca}}
+body.theme-light .notif-severity.warning{{background:#78350f;color:#fde68a}}
+body.theme-light .notif-investigate{{border-color:#b8c4d4;color:#0f766e}}
 .notif-action.ban-auto{{color:#ef4444}}.notif-action.ban-temp{{color:#f59e0b}}.notif-action.honeypot{{color:#a855f7}}.notif-action.low-slow{{color:#06b6d4}}.notif-action.surveille{{color:#475569}}.notif-action.system{{color:#6366f1}}
 .notif-msg{{font-size:12px;color:var(--text);line-height:1.4;word-break:break-all}}
 .notif-ts{{font-size:10px;color:var(--dim);margin-top:3px}}
@@ -1450,13 +1481,27 @@ body.ir-active .topbar{{margin-top:28px}}
   <div class="notif-digest-bar" id="notif-digest-bar">
     <span>📬</span><span id="notif-digest-text"></span>
   </div>
-  <div class="notif-filter-bar">
+  <div class="notif-view-tabs" role="tablist" aria-label="Vue des activités SOC">
+    <button class="notif-view-tab active" role="tab" aria-selected="true" onclick="switchNotifView('events',this)">Événements</button>
+    <button class="notif-view-tab" role="tab" aria-selected="false" onclick="switchNotifView('incidents',this)">Incidents</button>
+  </div>
+  <div class="notif-filter-bar" id="notif-event-filters">
     <button class="notif-filter-btn active" onclick="setNotifFilter('all',this)">Tout</button>
+    <button class="notif-filter-btn" onclick="setNotifFilter('critical',this)">🔴 Critiques</button>
+    <button class="notif-filter-btn" onclick="setNotifFilter('warning',this)">🟠 Avertissements</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('ban-auto',this)">🚨 Ban Auto</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('ban-temp',this)">⚠️ Ban Temp</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('honeypot',this)">🍯 Honeypot</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('low-slow',this)">🐢 Low&amp;Slow</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('surveille',this)">👁 Surveille</button>
+  </div>
+  <div class="incident-filter-bar" id="incident-filters" style="display:none">
+    <select class="incident-filter" id="incident-status-filter" aria-label="Filtrer par état" onchange="loadIncidents()">
+      <option value="">Tous les états</option><option>Nouveau</option><option>En cours</option><option>Résolu</option>
+    </select>
+    <select class="incident-filter" id="incident-severity-filter" aria-label="Filtrer par sévérité" onchange="loadIncidents()">
+      <option value="">Toutes les sévérités</option><option>CRITIQUE</option><option>AVERTISSEMENT</option><option>INFO</option>
+    </select>
   </div>
   <div class="notif-list" id="notif-list">
     <div class="notif-empty">Chargement…</div>
@@ -2235,6 +2280,10 @@ function applyAutologout(){{
 // ── Notification Panel ──
 let _notifFilter='all';
 let _notifData=[];
+let _notifView='events';
+let _incidentData=[];
+let _activeIncident=null;
+let _incidentDetailOpen=false;
 let _notifReadTs=0;
 let _notifRefreshTimer=null;
 
@@ -2253,6 +2302,14 @@ function _notifIcon(cls){{
     'ban-auto':'🚨','ban-temp':'⚠️','honeypot':'🍯',
     'low-slow':'🐢','surveille':'👁','system':'⚡'
   }}[cls]||'•';
+}}
+function _escapeNotif(value){{
+  return String(value??'').replace(/[&<>"']/g,char=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[char]));
+}}
+function openNotificationWorkbench(button){{
+  const ip=button?.dataset.ip||'';
+  if(!/^\d{{1,3}}(\.\d{{1,3}}){{3}}$/.test(ip)||ip.split('.').some(part=>Number(part)>255))return;
+  openWorkbench(ip);
 }}
 function _tsRelative(ts){{
   try{{
@@ -2284,29 +2341,150 @@ async function loadNotifications(){{
     }}else if(pendingBar){{
       pendingBar.classList.remove('visible');
     }}
-    renderNotifList();
+    if(_notifView==='incidents'&&!_incidentDetailOpen)loadIncidents();else if(_notifView==='events')renderNotifList();
     updateNotifBadge();
   }}catch(e){{}}
 }}
-function renderNotifList(){{
+function switchNotifView(view,button){{
+  _notifView=view;
+  _incidentDetailOpen=false;
+  document.querySelectorAll('.notif-view-tab').forEach(tab=>{{
+    const active=tab===button;
+    tab.classList.toggle('active',active);
+    tab.setAttribute('aria-selected',active?'true':'false');
+  }});
+  const eventFilters=document.getElementById('notif-event-filters');
+  const incidentFilters=document.getElementById('incident-filters');
+  if(eventFilters)eventFilters.style.display=view==='events'?'flex':'none';
+  if(incidentFilters)incidentFilters.style.display=view==='incidents'?'flex':'none';
+  if(view==='incidents')loadIncidents();else renderNotifList();
+}}
+async function loadIncidents(){{
+  const key=localStorage.getItem('soc_api_key')||sessionStorage.getItem('soc_api_key')||'';
+  const query=new URLSearchParams();
+  const status=document.getElementById('incident-status-filter')?.value||'';
+  const severity=document.getElementById('incident-severity-filter')?.value||'';
+  if(status)query.set('status',status);
+  if(severity)query.set('severity',severity);
+  try{{
+    const response=await fetch('/action/incidents?'+query.toString(),{{headers:{{'X-SOC-Key':key}}}});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Chargement incidents impossible');
+    _incidentData=data.incidents||[];
+    renderIncidents();
+  }}catch(error){{
+    const list=document.getElementById('notif-list');
+    if(list)list.innerHTML='<div class="notif-empty">'+_escapeNotif(error.message)+'</div>';
+  }}
+}}
+function renderIncidents(){{
   const list=document.getElementById('notif-list');
   if(!list)return;
-  const items=_notifFilter==='all'?_notifData:_notifData.filter(n=>_notifClass(n.action)===_notifFilter);
   const countLabel=document.getElementById('notif-count-label');
-  if(countLabel)countLabel.textContent=`(${{items.length}})`;
+  const eventCount=_incidentData.reduce((total,incident)=>total+(Number(incident.count)||0),0);
+  if(countLabel)countLabel.textContent=`(${{_incidentData.length}} incidents · ${{eventCount}} événements)`;
+  if(!_incidentData.length){{list.innerHTML='<div class="notif-empty">Aucun incident sur la période</div>';return;}}
+  list.innerHTML=_incidentData.map(incident=>{{
+    const severity=_escapeNotif(incident.severity||'INFO');
+    const severityClass=severity==='CRITIQUE'?'critical':(severity==='AVERTISSEMENT'?'warning':'');
+    const ip=_escapeNotif(incident.ip||'');
+    const incidentId=_escapeNotif(incident.incident_id||'');
+    const actions=(incident.action_summary||[]).map(item=>_escapeNotif(item.action)+' ×'+Number(item.count||0)).join(' · ');
+    return `<article class="incident-card ${{severityClass}}">
+      <div class="incident-card-head"><span class="incident-ip">${{ip}}</span><span class="incident-status-badge">${{_escapeNotif(incident.status||'Nouveau')}}</span></div>
+      <div class="incident-meta">${{severity}} · ${{Number(incident.count)||0}} événement(s) · score max ${{Number(incident.score_max)||0}}<br>Première : ${{_escapeNotif(_tsRelative(incident.first_timestamp||''))}} · Dernière activité : ${{_escapeNotif(_tsRelative(incident.last_timestamp||''))}}<br>${{actions}}</div>
+      <div class="incident-card-actions"><button type="button" class="incident-action-btn" onclick="openIncidentDetail('${{incidentId}}')">Détails / traiter</button><button type="button" class="incident-action-btn" data-ip="${{ip}}" onclick="openNotificationWorkbench(this)">Investiguer IP</button></div>
+    </article>`;
+  }}).join('');
+}}
+function renderScoreBreakdown(breakdown){{
+  if(!breakdown)return '<div class="incident-score">Explication indisponible pour cet événement historique.</div>';
+  const bonus=value=>`${{Number(value)>0?'+':''}}${{Number(value)||0}}`;
+  const components=[
+    ['AbuseIPDB',String(Number(breakdown.base_score)||0)],
+    ['Threat Intelligence',bonus(breakdown.threat_intel_bonus)],
+    [`Récidive · ${{Number(breakdown.recurrence_count_7d)||0}} en 7 j`,bonus(breakdown.recurrence_bonus)],
+    [`Pays · ${{_escapeNotif(breakdown.country||'non disponible')}}`,bonus(breakdown.country_bonus)],
+    [`Horaire · ${{breakdown.time_context==='night_or_weekend'?'nuit / week-end':'heures normales'}}`,bonus(breakdown.time_bonus)],
+  ];
+  const rows=components.map(([label,value])=>`<div class="incident-score-row"><span>${{_escapeNotif(label)}}</span><b>${{_escapeNotif(value)}}</b></div>`).join('');
+  const cap=Number(breakdown.cap_amount)||0;
+  const capText=cap>0?`Plafond appliqué : +${{cap}}, score final limité à 100.`:'Plafond non appliqué.';
+  return `<div class="incident-score" aria-label="Explication du score"><div style="font-weight:700;margin-bottom:5px">Score enregistré : ${{Number(breakdown.final_score)||0}} / 100</div>${{rows}}<div class="incident-score-note">Total brut : ${{Number(breakdown.uncapped_total)||0}} · ${{capText}}<br>Facteurs enregistrés au moment de la décision; explication informative uniquement.</div></div>`;
+}}
+async function openIncidentDetail(incidentId){{
+  const key=localStorage.getItem('soc_api_key')||sessionStorage.getItem('soc_api_key')||'';
+  try{{
+    const response=await fetch('/action/incidents/'+encodeURIComponent(incidentId),{{headers:{{'X-SOC-Key':key}}}});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Détail incident indisponible');
+    _activeIncident=data.incident;
+    _incidentDetailOpen=true;
+    renderIncidentDetail();
+  }}catch(error){{showToast(error.message,false);}}
+}}
+function renderIncidentDetail(){{
+  const list=document.getElementById('notif-list');
+  const incident=_activeIncident;
+  if(!list||!incident)return;
+  const events=(incident.events||[]).map(event=>`<div class="incident-event"><b>${{_escapeNotif(event.ts)}}</b> · ${{_escapeNotif(event.action)}} · score ${{Number(event.score)||0}}<br>${{_escapeNotif(event.reason||'')}}</div>`).join('');
+  const statuses=['Nouveau','En cours','Résolu'].map(status=>`<option ${{incident.status===status?'selected':''}}>${{status}}</option>`).join('');
+  list.innerHTML=`<div class="incident-detail"><button type="button" class="incident-action-btn" onclick="closeIncidentDetail()">← Retour</button><h3 style="margin:12px 0;color:var(--text)">${{_escapeNotif(incident.ip)}} · ${{_escapeNotif(incident.severity)}}</h3><h4 style="margin:12px 0 6px">Pourquoi ce score ?</h4>${{renderScoreBreakdown(incident.score_breakdown)}}<label for="incident-detail-status">État</label><select class="incident-filter" id="incident-detail-status">${{statuses}}</select><label for="incident-detail-notes">Notes opérateur</label><textarea id="incident-detail-notes" maxlength="2000">${{_escapeNotif(incident.notes||'')}}</textarea><button type="button" class="incident-action-btn" onclick="saveIncidentUpdate()">Enregistrer</button><h4 style="margin:16px 0 6px">Historique (${{(incident.events||[]).length}} événements)</h4>${{events||'<div class="notif-empty">Aucun événement chargé</div>'}}</div>`;
+}}
+function closeIncidentDetail(){{
+  _incidentDetailOpen=false;
+  loadIncidents();
+}}
+async function saveIncidentUpdate(){{
+  if(!_activeIncident)return;
+  const key=localStorage.getItem('soc_api_key')||sessionStorage.getItem('soc_api_key')||'';
+  const status=document.getElementById('incident-detail-status')?.value||'';
+  const notes=document.getElementById('incident-detail-notes')?.value||'';
+  try{{
+    const response=await fetch('/action/incidents/'+encodeURIComponent(_activeIncident.incident_id),{{method:'PATCH',headers:{{'Content-Type':'application/json','X-SOC-Key':key}},body:JSON.stringify({{status,notes}})}});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Enregistrement impossible');
+    _activeIncident=data.incident;
+    renderIncidentDetail();
+    showToast('Incident mis à jour',true);
+  }}catch(error){{showToast(error.message,false);}}
+}}
+function renderNotifList(){{
+  if(_notifView!=='events')return;
+  const list=document.getElementById('notif-list');
+  if(!list)return;
+  const items=_notifData.filter(_notificationMatchesFilter);
+  const countLabel=document.getElementById('notif-count-label');
+  const occurrenceCount=items.reduce((total,n)=>total+(Number(n.count)||1),0);
+  if(countLabel)countLabel.textContent=`(${{items.length}} incidents · ${{occurrenceCount}} événements)`;
   if(!items.length){{list.innerHTML='<div class="notif-empty">Aucune notification</div>';return;}}
   list.innerHTML=items.map(n=>{{
     const cls=_notifClass(n.action);
     const isNew=new Date(n.timestamp.replace(' ','T')).getTime()>_notifReadTs;
-    return`<div class="notif-item${{isNew?' unread':''}} ${{cls}}">
+    const count=Number(n.count)||1;
+    const action=_escapeNotif(n.action||'EVENT');
+    const ip=_escapeNotif(n.ip||'');
+    const reason=_escapeNotif(n.reason||'').slice(0,120);
+    const severity=_escapeNotif(n.severity||'INFO');
+    const severityClass=severity==='CRITIQUE'?'critical':(severity==='AVERTISSEMENT'?'warning':'');
+    const first=_escapeNotif(_tsRelative(n.first_timestamp||n.timestamp));
+    const latest=_escapeNotif(_tsRelative(n.timestamp));
+    return`<div class="notif-item${{isNew?' unread':''}} ${{cls}}" role="group" aria-label="${{action}}, ${{count}} occurrence(s)">
       <div class="notif-dot ${{cls}}"></div>
       <div class="notif-content">
-        <div class="notif-action ${{cls}}">${{_notifIcon(cls)}} ${{n.action||'EVENT'}}</div>
-        <div class="notif-msg">${{n.ip?`<b>${{n.ip}}</b> — `:''}}<span style="color:var(--muted)">${{(n.reason||'').replace(/</g,'&lt;').slice(0,90)}}</span>${{n.score?' <b style="color:#f87171">'+n.score+'%</b>':''}}</div>
-        <div class="notif-ts">${{_tsRelative(n.timestamp)}}</div>
+        <div class="notif-action ${{cls}}">${{_notifIcon(cls)}} ${{action}}<span class="notif-severity ${{severityClass}}">${{severity}}</span><span class="notif-count-badge">${{count}} occurrence(s)</span></div>
+        <div class="notif-msg">${{ip?`<b>${{ip}}</b> — `:''}}<span style="color:var(--muted)">${{reason}}</span>${{n.score?' <b style="color:#f87171">'+_escapeNotif(n.score)+'%</b>':''}}</div>
+        <div class="notif-ts">Première : ${{first}} · Dernière activité : ${{latest}}</div>
+        ${{ip?`<button type="button" class="notif-investigate" data-ip="${{ip}}" aria-label="Investiguer l’IP ${{ip}}" onclick="openNotificationWorkbench(this)">Investiguer l’IP</button>`:''}}
       </div>
     </div>`;
   }}).join('');
+}}
+function _notificationMatchesFilter(notification){{
+  if(_notifFilter==='all')return true;
+  if(_notifFilter==='critical')return notification.severity==='CRITIQUE';
+  if(_notifFilter==='warning')return notification.severity==='AVERTISSEMENT';
+  return _notifClass(notification.action)===_notifFilter;
 }}
 function updateNotifBadge(){{
   const badge=document.getElementById('notif-badge');
@@ -2902,9 +3080,12 @@ function hmDrilldown(day,hour,count){{
 
 // ── Carte Leaflet ──
 (function(){{
-  const map=L.map('geomap',{{zoomControl:true,attributionControl:false}}).setView([20,10],2);
+  const map=L.map('geomap',{{zoomControl:true,attributionControl:true}}).setView([20,10],2);
   window._leafletMap=map;
-  L.tileLayer('https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png',{{subdomains:'abcd',maxZoom:19}}).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',{{
+    maxZoom:19,
+    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+  }}).addTo(map);
   {geo_markers_js}
 }})();
 

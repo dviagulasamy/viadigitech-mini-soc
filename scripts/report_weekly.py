@@ -140,11 +140,11 @@ def build_html(stats_this, stats_prev, ai_analysis, week_label):
     for day, count in sorted(stats_this["by_day"].items())[-7:]:
         bar = sparkbar(count, max_day)
         days_rows += (
-            f"<tr><td style='color:#94a3b8;font-size:12px;white-space:nowrap;"
+            f"<tr><td style='color:#475569;font-size:12px;white-space:nowrap;"
             f"padding:4px 8px'>{day}</td>"
-            f"<td style='font-family:monospace;font-size:11px;color:#6366f1;"
+            f"<td style='font-family:monospace;font-size:11px;color:#4338ca;"
             f"padding:4px 8px'>{bar}</td>"
-            f"<td style='text-align:right;font-weight:700;color:#ef4444;"
+            f"<td style='text-align:right;font-weight:700;color:#b42318;"
             f"padding:4px 8px'>{count}</td></tr>"
         )
 
@@ -152,36 +152,36 @@ def build_html(stats_this, stats_prev, ai_analysis, week_label):
     for rank, (ip, bans) in enumerate(stats_this["top_ips"][:8], 1):
         cc, country = geo_country(ip)
         top_rows += (
-            f"<tr style='border-bottom:1px solid #1e2942'>"
+            f"<tr style='border-bottom:1px solid #e2e8f0'>"
             f"<td style='color:#475569;font-size:12px;padding:6px 8px'>{rank}</td>"
             f"<td style='font-family:monospace;font-size:12px;padding:6px 8px;"
-            f"color:#a5b4fc'>{ip}</td>"
-            f"<td style='font-size:12px;padding:6px 8px;color:#94a3b8'>{cc} {country}</td>"
-            f"<td style='text-align:right;font-weight:700;color:#ef4444;"
+            f"color:#4338ca'>{ip}</td>"
+            f"<td style='font-size:12px;padding:6px 8px;color:#475569'>{cc} {country}</td>"
+            f"<td style='text-align:right;font-weight:700;color:#b42318;"
             f"padding:6px 8px'>{bans}</td></tr>"
         )
 
     return f"""<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><style>
-body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#020712;color:#f1f5f9;margin:0;padding:0}}
+body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f1f5f9;color:#172033;margin:0;padding:0}}
 .wrap{{max-width:680px;margin:0 auto;padding:24px 16px}}
-.header{{background:linear-gradient(135deg,#0d1117,#0f172a);border:1px solid #1e2942;border-radius:16px;padding:32px;text-align:center;margin-bottom:20px}}
-.title{{font-size:28px;font-weight:800;letter-spacing:-1px;color:#f1f5f9}}
+.header{{background:#eaf0f6;border:1px solid #cbd5e1;border-radius:12px;padding:28px;text-align:center;margin-bottom:20px}}
+.title{{font-size:28px;font-weight:800;color:#172033}}
 .sub{{font-size:13px;color:#475569;margin-top:4px}}
-.week{{font-size:14px;font-weight:600;color:#6366f1;margin-top:8px}}
-.card{{background:#0d1117;border:1px solid #1e2942;border-radius:12px;padding:20px;margin-bottom:14px}}
-.card-title{{font-size:11px;font-weight:700;color:#475569;letter-spacing:1px;text-transform:uppercase;margin-bottom:14px}}
+.week{{font-size:14px;font-weight:700;color:#4338ca;margin-top:8px}}
+.card{{background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:20px;margin-bottom:14px}}
+.card-title{{font-size:12px;font-weight:700;color:#334155;letter-spacing:.5px;text-transform:uppercase;margin-bottom:14px}}
 .stat-row{{display:flex;gap:12px;flex-wrap:wrap}}
-.stat-box{{flex:1;min-width:120px;background:#020712;border-radius:8px;padding:14px;text-align:center}}
-.stat-num{{font-size:32px;font-weight:800;letter-spacing:-1px}}
-.stat-lbl{{font-size:11px;color:#475569;margin-top:4px}}
-.trend{{font-size:12px;color:#94a3b8;text-align:center;padding:8px 0}}
+.stat-box{{flex:1;min-width:120px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:14px;text-align:center}}
+.stat-num{{font-size:32px;font-weight:800}}
+.stat-lbl{{font-size:11px;color:#334155;margin-top:4px}}
+.trend{{font-size:12px;color:#475569;text-align:center;padding:8px 0}}
 table{{width:100%;border-collapse:collapse}}
-th{{font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:.5px;text-align:left;padding:4px 8px;border-bottom:1px solid #1e2942}}
-.ai-box{{background:linear-gradient(135deg,rgba(99,102,241,.08),rgba(16,185,129,.05));border:1px solid rgba(99,102,241,.2);border-radius:12px;padding:20px;font-size:13px;line-height:1.7;color:#cbd5e1;white-space:pre-wrap}}
-.btn{{display:inline-block;background:#6366f1;color:#fff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:700;font-size:14px;margin-top:16px}}
-.footer{{text-align:center;color:#334155;font-size:11px;margin-top:24px;padding-top:16px;border-top:1px solid #1e2942}}
+th{{font-size:11px;color:#334155;text-transform:uppercase;letter-spacing:.5px;text-align:left;padding:8px;border-bottom:1px solid #cbd5e1}}
+.ai-box{{background:#eff6ff;border:1px solid #c7d2fe;border-left:3px solid #4338ca;border-radius:6px;padding:20px;font-size:13px;line-height:1.7;color:#172033;white-space:pre-wrap}}
+.btn{{display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:700;font-size:14px;margin-top:16px}}
+.footer{{text-align:center;color:#475569;font-size:11px;margin-top:24px;padding-top:16px;border-top:1px solid #cbd5e1}}
 </style></head>
 <body><div class="wrap">
   <div class="header">
@@ -195,19 +195,19 @@ th{{font-size:11px;color:#475569;text-transform:uppercase;letter-spacing:.5px;te
     <div class="card-title">Bilan de la semaine</div>
     <div class="stat-row">
       <div class="stat-box">
-        <div class="stat-num" style="color:#ef4444">{stats_this['bans']}</div>
+        <div class="stat-num" style="color:#b42318">{stats_this['bans']}</div>
         <div class="stat-lbl">Bans définitifs</div>
       </div>
       <div class="stat-box">
-        <div class="stat-num" style="color:#f59e0b">{stats_this['temp_bans']}</div>
+        <div class="stat-num" style="color:#854d0e">{stats_this['temp_bans']}</div>
         <div class="stat-lbl">Bans temporaires</div>
       </div>
       <div class="stat-box">
-        <div class="stat-num" style="color:#a78bfa">{stats_this['watches']}</div>
+        <div class="stat-num" style="color:#5b21b6">{stats_this['watches']}</div>
         <div class="stat-lbl">IPs surveillées</div>
       </div>
       <div class="stat-box">
-        <div class="stat-num" style="color:#f97316">{stats_this['subnets']}</div>
+        <div class="stat-num" style="color:#9a3412">{stats_this['subnets']}</div>
         <div class="stat-lbl">Blocs /24 bannis</div>
       </div>
     </div>
