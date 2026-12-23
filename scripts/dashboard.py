@@ -13,7 +13,17 @@ from html import escape as _he
 from datetime import datetime, timedelta
 from collections import Counter, defaultdict
 import re
+import sys
 import psutil
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from dashboard_ops import build_ops_screen
+    from dashboard_home import build_home, HOME_JS
+    from dashboard_theme import retheme
+except Exception as _e:
+    print(f"[Dashboard] Écran Santé indisponible : {_e}")
+    build_ops_screen = None
 
 # ── PWA manifest path ──
 MANIFEST_PATH = "/var/www/html/viadigitech-reports/soc/manifest.json"
@@ -122,17 +132,22 @@ def get_bans_today():
     if not os.path.exists(AUDIT_LOG):
         return 0
     with open(AUDIT_LOG) as f:
-        return sum(1 for l in f if today in l and "BAN_AUTO" in l)
+        # Chaque ban est écrit deux fois dans le CSV : on compte les couples (minute, IP) uniques
+        return len({(l[:16], l.split(",", 2)[1]) for l in f if l.startswith(today) and "BAN_AUTO" in l})
 
 def get_audit_recent(n=20):
     if not os.path.exists(AUDIT_LOG):
         return []
     with open(AUDIT_LOG) as f:
         lines = f.readlines()
-    rows = []
+    rows, seen = [], set()
     for line in reversed(lines[1:]):
         parts = line.strip().split(",", 4)
         if len(parts) >= 4:
+            key = (parts[0][:16], parts[1], parts[2])
+            if key in seen:
+                continue
+            seen.add(key)
             rows.append(parts)
         if len(rows) >= n:
             break
@@ -143,12 +158,16 @@ def get_bans_history(days=7):
     today = datetime.now().date()
     day_bans    = defaultdict(int)
     day_watches = defaultdict(int)
+    seen = set()
     if os.path.exists(AUDIT_LOG):
         with open(AUDIT_LOG) as f:
             for line in f:
                 if line.startswith("timestamp"): continue
                 parts = line.strip().split(",", 4)
                 if len(parts) < 3: continue
+                key = (parts[0][:16], parts[1], parts[2])
+                if key in seen: continue
+                seen.add(key)
                 try:
                     d = parts[0][:10]
                     if "BAN_AUTO" in parts[2] or "BAN_OLLAMA" in parts[2]:
@@ -251,7 +270,14 @@ def get_service_status():
     ]
     result = []
     for svc, label in services:
-        status = run(f"systemctl is-active {svc} 2>/dev/null").strip()
+        if svc == "ollama":
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:11434/api/version", timeout=3):
+                    status = "active"
+            except Exception:
+                status = "inactive"
+        else:
+            status = run(f"systemctl is-active {svc} 2>/dev/null").strip()
         result.append((label, status))
     return result
 
@@ -321,6 +347,7 @@ def get_timeline_events(hours=24):
     year  = datetime.now().year
 
     # Audit log
+    seen_audit = set()
     if os.path.exists(AUDIT_LOG):
         with open(AUDIT_LOG) as f:
             for line in f:
@@ -328,13 +355,16 @@ def get_timeline_events(hours=24):
                 parts = line.strip().split(",", 4)
                 if len(parts) < 4: continue
                 try:
-                    ts = datetime.strptime(parts[0][:19], "%Y-%m-%d %H:%M:%S")
+                    ts = datetime.strptime(parts[0][:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
                     if ts < since: continue
                     action = parts[2]
-                    if "BAN" in action:
-                        etype, icon, color = "ban",     "🔴", "#ef4444"
-                    elif "UNBAN" in action:
+                    key = (parts[0][:16], parts[1], action)
+                    if key in seen_audit: continue
+                    seen_audit.add(key)
+                    if "UNBAN" in action:
                         etype, icon, color = "unban",   "🟢", "#22c55e"
+                    elif "BAN" in action:
+                        etype, icon, color = "ban",     "🔴", "#ef4444"
                     elif "OLLAMA" in action or "SURVEILLE" in action:
                         etype, icon, color = "analyze", "🟣", "#a78bfa"
                     else:
@@ -460,16 +490,7 @@ def get_soc_health():
 def get_whitelist():
     """Retourne la liste des IPs ignorées par Fail2Ban."""
     out = run("sudo fail2ban-client get sshd ignoreip 2>/dev/null")
-    ips = []
-    for item in out.replace(",", " ").split():
-        item = item.strip()
-        if re.match(r"^\d{1,3}(\.\d{1,3}){3}", item) or "/" in item:
-            ips.append(item)
-    return ips
-
-# ─────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────
+    return re.findall(r"^[|`]- (\S+)", out, re.M)
 
 def gc(val, warn, crit):
     if val >= crit: return "#ef4444"
@@ -587,6 +608,21 @@ def build_html():
     whitelist  = get_whitelist()
     threat     = compute_threat_score(metrics, ssh_total, bans_today, ban_count)
 
+    # ── Écran Santé ──
+    try:
+        ops_html = build_ops_screen() if build_ops_screen else ""
+    except Exception as _e:
+        print(f"[Dashboard] Écran Santé en erreur : {_e}")
+        ops_html = ""
+    if not ops_html:
+        ops_html = '<div class="screen" id="screen-ops"><div class="card">Écran Santé indisponible, voir dashboard.log</div></div>'
+
+    home_html = build_home({
+        "now": now, "metrics": metrics, "can_act": bool(ACTIONS_KEY),
+        "services_down": [l for l, st in srv_status if st != "active"],
+        "thresholds": {"cpu": (WARN_CPU, CRIT_CPU), "ram": (WARN_MEM, CRIT_MEM), "disk": (WARN_DISK, CRIT_DISK)},
+    })
+
     # ── Health badge SOC ──
     soc_health = get_soc_health()
     if soc_health:
@@ -660,8 +696,6 @@ def build_html():
     alert_banners = ""
     if metrics["disk"] >= CRIT_DISK:
         alert_banners += f'<div class="alert-banner alert-crit">🔴 DISQUE CRITIQUE — {metrics["disk"]:.1f}% utilisé ({metrics["disk_used"]}GB / {metrics["disk_total"]}GB)</div>'
-    elif metrics["disk"] >= WARN_DISK:
-        alert_banners += f'<div class="alert-banner alert-warn">🟠 DISQUE AVERTISSEMENT — {metrics["disk"]:.1f}% utilisé</div>'
     if metrics["ram"] >= CRIT_MEM:
         alert_banners += f'<div class="alert-banner alert-crit">🔴 RAM CRITIQUE — {metrics["ram"]:.1f}% ({metrics["ram_used"]}GB / {metrics["ram_total"]}GB)</div>'
 
@@ -793,40 +827,40 @@ def build_html():
     # ── IA ──
     if ai_summary:
         date_r = ai_summary.get("date","—")
-        ai_new_btn = "<button onclick='askAI()' class='btn-primary'>⚡ Nouvelle analyse</button>" if ACTIONS_KEY else ""
+        ai_new_btn = "<button onclick='askAI()' class='btn-primary'>Nouvelle analyse</button>" if ACTIONS_KEY else ""
         def fmt(t): return t.replace("\n","<br>").replace("  ","&nbsp;&nbsp;")
         ai_html = f"""
 <div class="card" style="border-left:3px solid #818cf8;margin-bottom:14px">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px">
-    <h2 style="margin:0">🤖 Analyse IA — {date_r}</h2>
+    <h2 style="margin:0">Analyse IA — {date_r}</h2>
     {ai_new_btn}
   </div>
   <div style="display:flex;gap:8px;margin-bottom:12px;border-bottom:1px solid #1e2942;padding-bottom:10px">
     <button onclick="showTab('tab-morning')" id="btn-morning" class="tab-btn tab-active">Synthèse</button>
     <button onclick="showTab('tab-security')" id="btn-security" class="tab-btn">Sécurité</button>
     <button onclick="showTab('tab-perf')" id="btn-perf" class="tab-btn">Performance</button>
-    <button onclick="showTab('tab-predict')" id="btn-predict" class="tab-btn">🔮 Prédictive</button>
+    <button onclick="showTab('tab-predict')" id="btn-predict" class="tab-btn">Prévisions</button>
   </div>
   <div id="tab-morning" class="tab-pane" style="background:#0a0d14;border:1px solid #1e2942;border-radius:8px;padding:16px;font-size:13px;line-height:1.85;color:#e2e8f0">{fmt(ai_summary.get("morning","Non disponible"))}</div>
   <div id="tab-security" class="tab-pane" style="display:none;background:#0a0d14;border:1px solid #1e2942;border-radius:8px;padding:16px;font-size:13px;line-height:1.85;color:#e2e8f0">{fmt(ai_summary.get("security","Non disponible"))}</div>
   <div id="tab-perf" class="tab-pane" style="display:none;background:#0a0d14;border:1px solid #1e2942;border-radius:8px;padding:16px;font-size:13px;line-height:1.85;color:#e2e8f0">{fmt(ai_summary.get("perf","Non disponible"))}</div>
   {_build_predict_tab(ai_summary)}
   <div style="margin-top:12px;padding:8px 12px;background:#1a1008;border:1px solid #78350f;border-radius:6px;font-size:11px;color:#fbbf24">
-    ⚠️ <strong>Avertissement :</strong> Analyse générée par LLM local (qwen2.5:3b). Les commandes système suggérées peuvent être invalides — vérifier manuellement avant toute exécution.
+    <strong>Avertissement :</strong> Analyse générée par LLM local (qwen3.5:2b). Les commandes système suggérées peuvent être invalides — vérifier manuellement avant toute exécution.
   </div>
 </div>
 <div id="ai-response-box" style="display:none;margin-bottom:14px">
   <div class="card" style="border-left:3px solid #4338ca">
-    <h2 style="margin-bottom:10px">⚡ Réponse IA temps réel</h2>
+    <h2 style="margin-bottom:10px">Réponse de l'IA</h2>
       <div id="ai-response-text" style="font-size:13px;line-height:1.85;color:#e2e8f0"></div>
     <div style="margin-top:12px;padding:8px 12px;background:#1a1008;border:1px solid #78350f;border-radius:6px;font-size:11px;color:#fbbf24">
-      ⚠️ <strong>Avertissement :</strong> Les analyses IA sont générées par un LLM local (qwen2.5:3b) et peuvent contenir des erreurs ou des commandes système <strong>invalides</strong>. Ne jamais exécuter une commande suggérée par l'IA sans vérification manuelle.
+      <strong>Avertissement :</strong> Les analyses IA sont générées par un LLM local (qwen3.5:2b) et peuvent contenir des erreurs ou des commandes système <strong>invalides</strong>. Ne jamais exécuter une commande suggérée par l'IA sans vérification manuelle.
     </div>
   </div>
 </div>"""
     else:
         ai_html = """<div class="card" style="border-left:3px solid #334155;margin-bottom:14px">
-          <h2>🤖 Analyse IA</h2>
+          <h2>Analyse IA</h2>
           <div style="color:#475569;font-size:13px;padding:16px 0;text-align:center">Rapport IA non disponible — sera généré demain à 7h UTC</div>
         </div>"""
 
@@ -929,10 +963,10 @@ def build_html():
         )
 
     # ── Bouton rapport ──
-    report_btn = "<button id='report-btn' onclick='sendReport(this)' class='btn-primary' style='font-size:11px;padding:4px 12px'>📋 Rapport maintenant</button>" if ACTIONS_KEY else ""
+    report_btn = "<button id='report-btn' onclick='sendReport(this)' class='tb-btn tb-hide'>Envoyer le rapport</button>" if ACTIONS_KEY else ""
 
     # ── Bouton IR ──
-    ir_btn = f'<button class="ir-btn" onclick="openIR()" style="background:#450a0a;border:1px solid #dc2626;color:#fca5a5;padding:5px 14px;border-radius:6px;font-size:12px;cursor:pointer;font-weight:600">⚡ IR</button>'
+    ir_btn = '<button class="tb-btn ir tb-hide" onclick="openIR()" title="Procédures de réponse à incident">Incident</button>'
 
     # ── Actions JS ──
     actions_js = ""
@@ -1008,7 +1042,7 @@ function askAI(){{
     const r=await apiCall('/analyze',{{prompt:p}},null);
     if(r&&r.ok){{
       document.getElementById('ai-response-box').style.display='block';
-      document.getElementById('ai-response-text').innerHTML=r.response.replace(/\\n/g,'<br>');
+      const _t=document.getElementById('ai-response-text');_t.style.whiteSpace='pre-wrap';_t.textContent=r.response;
     }}else if(r)showToast('Erreur IA : '+r.error,false);
   }});
 }}
@@ -1017,9 +1051,9 @@ function askAIWithPrompt(p){{
   showToast("Analyse en cours...",true,8000);
   apiCall('/analyze',{{prompt:p}},null).then(r=>{{
     if(r&&r.ok){{
-      showScreen('overview');
+      showScreen('ia');
       document.getElementById('ai-response-box').style.display='block';
-      document.getElementById('ai-response-text').innerHTML=r.response.replace(/\\n/g,'<br>');
+      const _t=document.getElementById('ai-response-text');_t.style.whiteSpace='pre-wrap';_t.textContent=r.response;
     }}
   }});
 }}"""
@@ -1096,6 +1130,8 @@ h2{{font-size:11px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut
 @media(max-width:600px){{.g2,.g3,.g4,.g5,.g6{{grid-template-columns:repeat(2,1fr)}}}}
 @media(max-width:400px){{.g2,.g3,.g4,.g5,.g6{{grid-template-columns:1fr}}}}
 
+@media(max-width:900px){{.ops-2{{grid-template-columns:1fr}}}}
+
 /* ── Cards ── */
 .card{{background:var(--bg3);border:1px solid var(--border);border-radius:14px;padding:18px;transition:border-color .2s,box-shadow .2s}}
 .card:hover{{border-color:var(--border2);box-shadow:0 2px 16px rgba(99,102,241,.06)}}
@@ -1148,7 +1184,7 @@ tr:last-child td{{border-bottom:none}}
 
 /* ── Géo map ── */
 #geomap{{height:460px;border-radius:10px;background:var(--bg)}}
-.leaflet-tile{{filter:brightness(0.5) saturate(0.3)}}
+.leaflet-tile{{filter:none}}
 .leaflet-container{{background:var(--bg)}}
 .leaflet-popup-content-wrapper{{background:#1e2942;border:1px solid var(--border2);color:var(--text);border-radius:10px}}
 .leaflet-popup-tip{{background:#1e2942}}
@@ -1306,7 +1342,29 @@ tr:last-child td{{border-bottom:none}}
 .notif-panel-actions{{display:flex;align-items:center;gap:8px}}
 .notif-filter-bar{{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0}}
 .notif-filter-btn{{font-size:11px;padding:3px 9px;border-radius:10px;border:1px solid var(--border2);background:none;color:var(--muted);cursor:pointer;transition:all .15s}}
+.notif-filter-btn:focus-visible,.notif-investigate:focus-visible{{outline:2px solid #67e8f9;outline-offset:2px}}
 .notif-filter-btn.active{{background:var(--accent);border-color:var(--accent);color:#fff}}
+.notif-view-tabs{{display:flex;padding:8px 16px 0;gap:6px;border-bottom:1px solid var(--border);flex-shrink:0}}
+.notif-view-tab{{flex:1;background:none;border:0;border-bottom:2px solid transparent;padding:8px 6px;color:var(--muted);font-size:12px;font-weight:600;cursor:pointer}}
+.notif-view-tab.active{{color:var(--text);border-bottom-color:var(--accent)}}
+.incident-filter-bar{{padding:9px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;flex-shrink:0}}
+.incident-filter{{flex:1;min-width:0;background:var(--bg3);border:1px solid var(--border2);border-radius:5px;color:var(--text);padding:6px;font-size:11px}}
+.incident-card{{margin:8px 12px;padding:12px;background:var(--bg2);border:1px solid var(--border);border-left:3px solid var(--muted);border-radius:6px}}
+.incident-card.critical{{border-left-color:#b42318}}.incident-card.warning{{border-left-color:#854d0e}}
+.incident-card-head{{display:flex;justify-content:space-between;gap:8px;align-items:center}}
+.incident-ip{{font:600 12px ui-monospace,monospace;color:var(--text);overflow-wrap:anywhere}}
+.incident-meta{{margin-top:7px;color:var(--muted);font-size:11px;line-height:1.5}}
+.incident-status-badge{{font-size:10px;color:#334155;background:#e8edf4;border-radius:10px;padding:3px 7px;white-space:nowrap}}
+.incident-card-actions{{display:flex;gap:6px;margin-top:8px}}
+.incident-action-btn{{background:transparent;border:1px solid var(--border2);border-radius:4px;color:var(--accent-light);padding:5px 8px;font-size:10px;cursor:pointer}}
+.incident-detail{{padding:12px}}
+.incident-detail textarea{{width:100%;min-height:72px;resize:vertical;background:var(--bg3);border:1px solid var(--border2);border-radius:5px;color:var(--text);padding:8px;font:12px inherit}}
+.incident-event{{padding:8px 0;border-bottom:1px solid var(--border);font-size:11px;line-height:1.5;overflow-wrap:anywhere}}
+.incident-event:last-child{{border-bottom:0}}
+.incident-score{{margin:10px 0;padding:10px;background:var(--bg3);border:1px solid var(--border);border-radius:5px;color:var(--text);font-size:11px}}
+.incident-score-row{{display:flex;justify-content:space-between;gap:8px;padding:3px 0}}
+.incident-score-note{{margin-top:7px;padding-top:7px;border-top:1px solid var(--border);color:var(--muted);line-height:1.5}}
+.incident-detail :focus-visible{{outline:2px solid #67e8f9;outline-offset:2px}}
 .notif-list{{flex:1;overflow-y:auto;padding:8px 0}}
 .notif-list::-webkit-scrollbar{{width:4px}}.notif-list::-webkit-scrollbar-track{{background:transparent}}.notif-list::-webkit-scrollbar-thumb{{background:#334155;border-radius:2px}}
 .notif-item{{padding:10px 16px;border-bottom:1px solid rgba(51,65,85,.4);cursor:default;transition:background .1s;display:flex;gap:10px;align-items:flex-start}}
@@ -1319,7 +1377,16 @@ tr:last-child td{{border-bottom:none}}
 .notif-dot{{width:8px;height:8px;border-radius:50%;flex-shrink:0;margin-top:5px}}
 .notif-dot.ban-auto{{background:#ef4444}}.notif-dot.ban-temp{{background:#f59e0b}}.notif-dot.honeypot{{background:#a855f7}}.notif-dot.low-slow{{background:#06b6d4}}.notif-dot.surveille{{background:#475569}}.notif-dot.system{{background:#6366f1}}
 .notif-content{{flex:1;min-width:0}}
-.notif-action{{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px}}
+.notif-action{{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px;display:flex;align-items:center;justify-content:space-between;gap:8px}}
+.notif-count-badge{{flex-shrink:0;padding:2px 6px;border-radius:10px;background:#1e293b;border:1px solid #475569;color:#cbd5e1;font-size:10px;font-weight:600;text-transform:none;letter-spacing:0}}
+.notif-severity{{flex-shrink:0;font-size:9px;font-weight:700;padding:2px 5px;border-radius:4px;background:#1e293b;color:#cbd5e1}}
+.notif-severity.critical{{background:#7f1d1d;color:#fecaca}}.notif-severity.warning{{background:#78350f;color:#fde68a}}
+.notif-investigate{{margin-top:6px;padding:3px 7px;border:1px solid #475569;border-radius:4px;background:transparent;color:#67e8f9;font-size:10px;cursor:pointer}}
+body.theme-light .notif-count-badge{{background:#e8edf4;border-color:#b8c4d4;color:#334155}}
+body.theme-light .notif-severity{{background:#e8edf4;color:#334155}}
+body.theme-light .notif-severity.critical{{background:#7f1d1d;color:#fecaca}}
+body.theme-light .notif-severity.warning{{background:#78350f;color:#fde68a}}
+body.theme-light .notif-investigate{{border-color:#b8c4d4;color:#0f766e}}
 .notif-action.ban-auto{{color:#ef4444}}.notif-action.ban-temp{{color:#f59e0b}}.notif-action.honeypot{{color:#a855f7}}.notif-action.low-slow{{color:#06b6d4}}.notif-action.surveille{{color:#475569}}.notif-action.system{{color:#6366f1}}
 .notif-msg{{font-size:12px;color:var(--text);line-height:1.4;word-break:break-all}}
 .notif-ts{{font-size:10px;color:var(--dim);margin-top:3px}}
@@ -1450,13 +1517,27 @@ body.ir-active .topbar{{margin-top:28px}}
   <div class="notif-digest-bar" id="notif-digest-bar">
     <span>📬</span><span id="notif-digest-text"></span>
   </div>
-  <div class="notif-filter-bar">
+  <div class="notif-view-tabs" role="tablist" aria-label="Vue des activités SOC">
+    <button class="notif-view-tab active" role="tab" aria-selected="true" onclick="switchNotifView('events',this)">Événements</button>
+    <button class="notif-view-tab" role="tab" aria-selected="false" onclick="switchNotifView('incidents',this)">Incidents</button>
+  </div>
+  <div class="notif-filter-bar" id="notif-event-filters">
     <button class="notif-filter-btn active" onclick="setNotifFilter('all',this)">Tout</button>
+    <button class="notif-filter-btn" onclick="setNotifFilter('critical',this)">🔴 Critiques</button>
+    <button class="notif-filter-btn" onclick="setNotifFilter('warning',this)">🟠 Avertissements</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('ban-auto',this)">🚨 Ban Auto</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('ban-temp',this)">⚠️ Ban Temp</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('honeypot',this)">🍯 Honeypot</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('low-slow',this)">🐢 Low&amp;Slow</button>
     <button class="notif-filter-btn" onclick="setNotifFilter('surveille',this)">👁 Surveille</button>
+  </div>
+  <div class="incident-filter-bar" id="incident-filters" style="display:none">
+    <select class="incident-filter" id="incident-status-filter" aria-label="Filtrer par état" onchange="loadIncidents()">
+      <option value="">Tous les états</option><option>Nouveau</option><option>En cours</option><option>Résolu</option>
+    </select>
+    <select class="incident-filter" id="incident-severity-filter" aria-label="Filtrer par sévérité" onchange="loadIncidents()">
+      <option value="">Toutes les sévérités</option><option>CRITIQUE</option><option>AVERTISSEMENT</option><option>INFO</option>
+    </select>
   </div>
   <div class="notif-list" id="notif-list">
     <div class="notif-empty">Chargement…</div>
@@ -1688,7 +1769,7 @@ body.ir-active .topbar{{margin-top:28px}}
       </div>
     </div>
   </div>
-  <button class="settings-save-btn" onclick="saveSettings()">💾 Sauvegarder</button>
+  <button class="settings-save-btn" onclick="saveSettings()">Enregistrer</button>
 </div>
 
 <!-- ═══ MODAL ═══ -->
@@ -1710,15 +1791,16 @@ body.ir-active .topbar{{margin-top:28px}}
 <div class="nav-overlay" id="nav-overlay" onclick="closeDrawer()"></div>
 <div class="nav-drawer" id="nav-drawer">
   <div class="nav-drawer-header">
-    <span>🛡️ ViaDigiTech SOC</span>
+    <span>ViaDigiTech SOC</span>
     <button onclick="closeDrawer()" style="background:none;border:none;color:#64748b;font-size:20px;cursor:pointer">✕</button>
   </div>
-  <div class="nav-drawer-item active" onclick="showScreen('overview');closeDrawer()"    id="dnav-overview">🏠 Vue globale</div>
-  <div class="nav-drawer-item"        onclick="showScreen('ia');closeDrawer()"          id="dnav-ia">🤖 IA &amp; Prédictive</div>
-  <div class="nav-drawer-item"        onclick="showScreen('security');closeDrawer()"    id="dnav-security">🔒 Sécurité</div>
-  <div class="nav-drawer-item"        onclick="showScreen('performance');closeDrawer()" id="dnav-performance">📈 Performance</div>
-  <div class="nav-drawer-item"        onclick="showScreen('timeline');closeDrawer()"    id="dnav-timeline">🕒 Timeline</div>
-  <div class="nav-drawer-item"        onclick="showScreen('infra');closeDrawer()"       id="dnav-infra">🖥️ Infrastructure</div>
+  <div class="nav-drawer-item active" onclick="showScreen('overview');closeDrawer()"    id="dnav-overview">Accueil</div>
+  <div class="nav-drawer-item"        onclick="showScreen('ia');closeDrawer()"          id="dnav-ia">Analyses IA</div>
+  <div class="nav-drawer-item"        onclick="showScreen('security');closeDrawer()"    id="dnav-security">Sécurité</div>
+  <div class="nav-drawer-item"        onclick="showScreen('performance');closeDrawer()" id="dnav-performance">Performance</div>
+  <div class="nav-drawer-item"        onclick="showScreen('timeline');closeDrawer()"    id="dnav-timeline">Chronologie</div>
+  <div class="nav-drawer-item"        onclick="showScreen('infra');closeDrawer()"       id="dnav-infra">Infrastructure</div>
+  <div class="nav-drawer-item"        onclick="showScreen('ops');closeDrawer()"         id="dnav-ops">Santé</div>
   <div style="padding:16px 20px;border-top:1px solid #1e2942;margin-top:auto">
     <div style="font-size:11px;color:#334155;margin-bottom:8px">{hostname} · {now.strftime('%d/%m %H:%M')}</div>
     <div class="threat-badge" style="display:inline-block;background:{threat_bg};color:{threat_color};border-color:{threat_color}">{threat}/100 — {threat_label}</div>
@@ -1726,44 +1808,41 @@ body.ir-active .topbar{{margin-top:28px}}
 </div>
 
 <!-- ═══ NAVIGATION DESKTOP ═══ -->
-<nav class="topbar">
-  <button class="hamburger" onclick="openDrawer()">☰</button>
-  <div class="topbar-brand">🛡️ <span>ViaDigiTech SOC</span></div>
-  <div class="nav-item active" onclick="showScreen('overview')"    id="nav-overview">Vue globale</div>
-  <div class="nav-item"        onclick="showScreen('ia')"          id="nav-ia">IA</div>
-  <div class="nav-item"        onclick="showScreen('security')"    id="nav-security">Sécurité</div>
-  <div class="nav-item"        onclick="showScreen('performance')" id="nav-performance">Performance</div>
-  <div class="nav-item"        onclick="showScreen('timeline')"    id="nav-timeline">Timeline</div>
-  <div class="nav-item"        onclick="showScreen('infra')"       id="nav-infra">Infrastructure</div>
-  <div class="nav-item" onclick="showScreen('workbench')" id="nav-workbench" style="display:none">🔍 Workbench</div>
-  <div class="topbar-right">
-    <span class="topbar-hostname" id="topbar-hostname">{hostname}</span>
-    <div id="status-bar" style="display:flex;align-items:center;gap:8px;padding-left:12px">
-      <span id="st-f2b" title="Fail2Ban" style="font-size:10px;display:flex;align-items:center;gap:3px;color:var(--muted)"><span style="width:7px;height:7px;border-radius:50%;background:#334155;display:inline-block" id="dot-f2b"></span>f2b</span>
-      <span id="st-api" title="API Flask" style="font-size:10px;display:flex;align-items:center;gap:3px;color:var(--muted)"><span style="width:7px;height:7px;border-radius:50%;background:#334155;display:inline-block" id="dot-api"></span>api</span>
-      <span id="st-sse" title="SSE live" style="font-size:10px;display:flex;align-items:center;gap:3px;color:var(--muted)"><span style="width:7px;height:7px;border-radius:50%;background:#334155;display:inline-block" id="dot-sse"></span>sse</span>
-    </div>
-    <span id="oncall-badge" style="display:none" class="oncall-badge oncall-on">ON CALL</span>
-    {health_badge_html}
-    <button class="notif-btn" onclick="openNotifPanel()" title="Notifications">🔔<span class="notif-badge" id="notif-badge">0</span></button>
-    <button onclick="openSettings()" style="background:none;border:1px solid var(--border);color:var(--muted);padding:5px 10px;border-radius:6px;cursor:pointer;font-size:13px" title="Paramètres">⚙️</button>
-    <button id="theme-toggle" onclick="toggleTheme()" style="background:none;border:1px solid var(--border);color:var(--muted);padding:5px 10px;border-radius:6px;cursor:pointer;font-size:13px" title="Mode sombre/clair">🌙</button>
-    {ir_btn}
-    {report_btn}
-    <div class="threat-badge" style="background:{threat_bg};color:{threat_color};border-color:{threat_color}">
-      {threat}/100 — {threat_label}
-    </div>
-    {svc_badge}
-    <span class="age-indicator" id="age-indicator" title="Données générées à {now.strftime('%H:%M:%S')}">⟳ à l'instant</span>
-  </div>
+<nav class="side" aria-label="Navigation principale">
+  <div class="side-brand">ViaDigiTech SOC<small id="topbar-hostname">{hostname}</small></div>
+  <button class="nav-item active" onclick="showScreen('overview')" id="nav-overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10H3z"/></svg>Accueil</button>
+  <button class="nav-item" onclick="showScreen('security')" id="nav-security"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Sécurité</button>
+  <button class="nav-item" onclick="showScreen('timeline')" id="nav-timeline"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Chronologie</button>
+  <button class="nav-item" onclick="showScreen('performance')" id="nav-performance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>Performance</button>
+  <button class="nav-item" onclick="showScreen('infra')" id="nav-infra"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Infrastructure</button>
+  <button class="nav-item" onclick="showScreen('ops')" id="nav-ops"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg>Santé</button>
+  <button class="nav-item" onclick="showScreen('ia')" id="nav-ia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Analyses IA</button>
+  <button class="nav-item" onclick="showScreen('workbench')" id="nav-workbench" style="display:none"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/></svg>Enquête IP</button>
+  <div class="side-foot"><b>Menace {threat_label.lower()}, {threat}/100</b>{health_badge_html or "Contrôle de santé absent"}
+    <div id="status-bar" style="display:flex;gap:12px;margin-top:10px">
+      <span title="Fail2Ban"><i class="st-dot" id="dot-f2b"></i>Bans</span><span title="API d'actions"><i class="st-dot" id="dot-api"></i>API</span><span title="Mise à jour en direct"><i class="st-dot" id="dot-sse"></i>Direct</span>
+    </div></div>
 </nav>
+<header class="topbar">
+  <button class="tb-btn hamburger" onclick="openDrawer()" aria-label="Ouvrir le menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <button class="tb-search" onclick="openCmdK()" aria-label="Rechercher"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/></svg><span>Rechercher une IP ou un écran</span><kbd>Ctrl K</kbd></button>
+  <div class="topbar-right">
+    <span class="age-indicator tb-hide" id="age-indicator" title="Données générées à {now.strftime('%H:%M:%S')}">à l'instant</span>
+    <span id="oncall-badge" style="display:none" class="oncall-badge oncall-on">Astreinte</span>
+    {report_btn}
+    {ir_btn}
+    <button class="tb-btn" onclick="openNotifPanel()" aria-label="Notifications" title="Notifications"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg><span class="notif-badge" id="notif-badge">0</span></button>
+    <button class="tb-btn" onclick="openSettings()" aria-label="Paramètres" title="Paramètres"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    <button class="tb-btn" id="theme-toggle" onclick="toggleTheme()" aria-label="Changer de thème" title="Thème clair ou sombre"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 010 16z" fill="currentColor"/></svg></button>
+  </div>
+</header>
 
 <!-- ═══ BOTTOM NAV (mobile) ═══ -->
 <nav class="bottom-nav">
   <div class="bottom-nav-items">
     <div class="bn-item active" onclick="showScreen('overview')"    id="bn-overview">
       <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-      Vue glob.
+      Accueil
     </div>
     <div class="bn-item" onclick="showScreen('security')"    id="bn-security">
       <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -1771,11 +1850,11 @@ body.ir-active .topbar{{margin-top:28px}}
     </div>
     <div class="bn-item" onclick="showScreen('performance')" id="bn-performance">
       <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-      Perfo
+      Perf.
     </div>
     <div class="bn-item" onclick="showScreen('timeline')"    id="bn-timeline">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-      Timeline
+      Chrono
     </div>
     <div class="bn-item" onclick="showScreen('infra')"       id="bn-infra">
       <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -1791,116 +1870,8 @@ body.ir-active .topbar{{margin-top:28px}}
 <div class="main">
 {alert_banners}
 
-<!-- ═══════════ ÉCRAN 1 : VUE GLOBALE ═══════════ -->
-<div class="screen active" id="screen-overview">
-
-  <!-- Hero : Threat Score + Stats -->
-  <div class="grid g2" id="threat-hero-grid" style="margin-bottom:14px;grid-template-columns:280px 1fr">
-    <!-- Threat Score Hero — Jauge SVG radiale 270° -->
-    <div class="threat-hero card" id="threat-hero-card" style="background:{threat_bg};border-color:{threat_color};--tg-glow:{threat_color}22">
-      <div style="font-size:10px;font-weight:700;color:{threat_color};letter-spacing:1.4px;text-transform:uppercase;opacity:.8;margin-bottom:2px">Score de menace</div>
-      <div class="threat-gauge-wrap">
-        <svg viewBox="0 0 180 108" width="180" height="108" style="overflow:visible">
-          <!-- Arc de fond (270° = 3/4 cercle, rayon 78, cx=90, cy=90) -->
-          <!-- circumference = 2*pi*78 ≈ 490.09 ; 270° = 490.09*0.75 = 367.57 -->
-          <circle cx="90" cy="90" r="78" fill="none" stroke="#1e2942" stroke-width="12"
-            stroke-dasharray="367.57 490.09" stroke-dashoffset="-61.26"
-            stroke-linecap="round" transform="rotate(135 90 90)"/>
-          <!-- Arc de valeur animé via JS -->
-          <circle cx="90" cy="90" r="78" fill="none" id="gauge-arc" stroke="{threat_color}" stroke-width="12"
-            stroke-dasharray="0 490.09" stroke-dashoffset="-61.26"
-            stroke-linecap="round" transform="rotate(135 90 90)"
-            style="transition:stroke-dasharray 1.2s cubic-bezier(.16,.84,.44,1),stroke .6s ease;filter:drop-shadow(0 0 8px {threat_color}88)"/>
-        </svg>
-        <div class="threat-gauge-label">
-          <span class="threat-gauge-score" id="gauge-score" style="color:{threat_color}">0</span>
-          <span class="threat-gauge-unit" style="color:{threat_color}">/100</span>
-        </div>
-      </div>
-      <div style="font-size:12px;font-weight:700;color:{threat_color};letter-spacing:.8px;margin-top:6px">{threat_label}</div>
-    </div>
-    <!-- Stat cards 2×3 -->
-    <div class="grid g3">
-      <div class="card">
-        <div class="stat-big" style="color:{cpu_color}" id="live-cpu">{metrics['cpu']:.0f}%</div>
-        <div class="stat-label">CPU</div>
-        <div class="stat-sub">Load {metrics['load1']}</div>
-        <div class="sparkline" id="sp-cpu"></div>
-      </div>
-      <div class="card">
-        <div class="stat-big" style="color:{ram_color}" id="live-ram">{metrics['ram']:.0f}%</div>
-        <div class="stat-label">RAM</div>
-        <div class="stat-sub">{metrics['ram_used']}GB / {metrics['ram_total']}GB</div>
-        <div class="sparkline" id="sp-ram"></div>
-      </div>
-      <div class="card">
-        <div class="stat-big" style="color:{disk_color}" id="live-disk">{metrics['disk']:.0f}%</div>
-        <div class="stat-label">Disque</div>
-        <div class="stat-sub">{metrics['disk_used']}GB / {metrics['disk_total']}GB</div>
-        <div class="sparkline" id="sp-disk"></div>
-      </div>
-      <div class="card">
-        <div class="stat-big" style="color:#ef4444" id="live-bans">{ban_count}</div>
-        <div class="stat-label">IPs bannies</div>
-        <div class="stat-sub">fail2ban actif</div>
-      </div>
-      <div class="card">
-        <div class="stat-big" style="color:#f59e0b" id="live-ssh">{ssh_total}</div>
-        <div class="stat-label">Échecs SSH 24h</div>
-        <div class="stat-sub">{len(ssh_fails)} IPs distinctes</div>
-      </div>
-      <div class="card">
-        <div class="stat-big" style="color:#ef4444"><span id="live-bans-today">{bans_today}</span>{trend_html}</div>
-        <div class="stat-label">Auto-bans aujourd'hui</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Services compacts -->
-  <div class="card" style="margin-bottom:14px">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
-      <h2 style="margin:0">Services</h2>
-      <span style="font-size:11px;color:#475569">Uptime {metrics['uptime_days']}j {metrics['uptime_hours']}h &nbsp;·&nbsp; Docker {sum(1 for c in containers if 'Up' in c.get('Status',''))}/{len(containers)}</span>
-    </div>
-    <div style="display:flex;flex-wrap:wrap;gap:8px">
-      {services_compact}
-    </div>
-  </div>
-
-  <!-- KPIs SOC -->
-  <div class="card" style="margin-bottom:14px">
-    <h2>KPIs SOC — 24h</h2>
-    <div class="grid g4">
-      <div style="text-align:center;padding:8px">
-        <div style="font-size:26px;font-weight:800;color:#22c55e">{coverage_rate}%</div>
-        <div style="font-size:11px;color:#64748b;margin-top:4px">Taux de couverture</div>
-        <div style="font-size:10px;color:#334155">bans / tentatives</div>
-      </div>
-      <div style="text-align:center;padding:8px">
-        <div style="font-size:26px;font-weight:800;color:#f59e0b">~7.5min</div>
-        <div style="font-size:11px;color:#64748b;margin-top:4px">MTTD moyen</div>
-        <div style="font-size:10px;color:#334155">détection → ban</div>
-      </div>
-      <div style="text-align:center;padding:8px">
-        <div style="font-size:26px;font-weight:800;color:#a78bfa">{ban_auto_count}</div>
-        <div style="font-size:11px;color:#64748b;margin-top:4px">Bans auto (AbuseIPDB)</div>
-        <div style="font-size:10px;color:#334155">sur 20 dernières actions</div>
-      </div>
-      <div style="text-align:center;padding:8px">
-        <div style="font-size:26px;font-weight:800;color:#ef4444">{recidivists}</div>
-        <div style="font-size:11px;color:#64748b;margin-top:4px">Récidivistes actifs</div>
-        <div style="font-size:10px;color:#334155">&gt; 20 tentatives / IP</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Graphique 7 jours -->
-  <div class="card" style="margin-bottom:14px">
-    <h2>Activité — 7 derniers jours</h2>
-    <div id="histChart" style="height:240px;width:100%"></div>
-  </div>
-
-</div>
+<!-- ═══════════ ÉCRAN 1 : ACCUEIL (dashboard_home.py) ═══════════ -->
+{home_html}
 
 <!-- ═══════════ ÉCRAN IA : INTELLIGENCE ARTIFICIELLE ═══════════ -->
 <div class="screen" id="screen-ia">
@@ -1911,11 +1882,11 @@ body.ir-active .topbar{{margin-top:28px}}
 <div class="screen" id="screen-security">
   <!-- Barre de recherche + filtres -->
   <div class="filter-bar" style="margin-bottom:14px">
-    <input type="text" class="search-input" id="ip-search" placeholder="🔍 Rechercher une IP..." oninput="filterSecurity()">
+    <input type="text" class="search-input" id="ip-search" placeholder="Rechercher une IP..." oninput="filterSecurity()">
     <button class="filter-btn active" onclick="setFilter('all')"     id="f-all">Tous</button>
-    <button class="filter-btn"        onclick="setFilter('ban')"     id="f-ban">BAN</button>
-    <button class="filter-btn"        onclick="setFilter('unban')"   id="f-unban">UNBAN</button>
-    <button class="filter-btn"        onclick="setFilter('analyze')" id="f-analyze">ANALYZE</button>
+    <button class="filter-btn"        onclick="setFilter('ban')"     id="f-ban">Bannies</button>
+    <button class="filter-btn"        onclick="setFilter('unban')"   id="f-unban">Débannies</button>
+    <button class="filter-btn"        onclick="setFilter('analyze')" id="f-analyze">Analysées</button>
     <span style="font-size:11px;color:#334155;margin-left:4px" id="filter-count"></span>
   </div>
 
@@ -1932,7 +1903,7 @@ body.ir-active .topbar{{margin-top:28px}}
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
         <h2 style="margin:0">Top IPs attaquantes 24h</h2>
-        <button onclick="exportTable('ip-table','top_ips')" class="btn-primary" style="font-size:11px;padding:4px 12px">⬇ Export CSV</button>
+        <button onclick="exportTable('ip-table','top_ips')" class="btn-primary" style="font-size:11px;padding:4px 12px">Exporter en CSV</button>
       </div>
       <input id="filter-ip" type="text" placeholder="Filtrer par IP, pays, score..." oninput="filterTable('ip-table','filter-ip')" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:8px;font-size:12px;outline:none;margin-bottom:8px">
       {"<div class='empty-state'><svg viewBox='0 0 24 24'><path d='M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z'/></svg><p>Aucune activité SSH suspecte</p></div>" if not top_ip_rows else f"<div class='table-wrap' style='max-height:360px;overflow-y:auto'><table id='ip-table'><thead><tr><th>IP</th><th style='text-align:right'>Tentatives</th></tr></thead><tbody>{top_ip_rows}</tbody></table></div>"}
@@ -1941,7 +1912,7 @@ body.ir-active .topbar{{margin-top:28px}}
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
         <h2 style="margin:0">Journal d'audit</h2>
-        <button onclick="exportTable('audit-table','audit_log')" class="btn-primary" style="font-size:11px;padding:4px 12px">⬇ Export CSV</button>
+        <button onclick="exportTable('audit-table','audit_log')" class="btn-primary" style="font-size:11px;padding:4px 12px">Exporter en CSV</button>
       </div>
       <input id="filter-audit" type="text" placeholder="Filtrer audit log..." oninput="filterTable('audit-table','filter-audit')" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:8px;font-size:12px;outline:none;margin-bottom:8px">
       {"<div class='empty-state'><svg viewBox='0 0 24 24'><path d='M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2'/></svg><p>Aucune action enregistrée</p></div>" if not audit_html else f"<div class='table-wrap' style='max-height:360px;overflow-y:auto'><table id='audit-table'><thead><tr><th>Heure</th><th>IP</th><th>Action</th><th style='text-align:right'>Score</th></tr></thead><tbody>{audit_html}</tbody></table></div>"}
@@ -2006,7 +1977,7 @@ body.ir-active .topbar{{margin-top:28px}}
 <div class="screen" id="screen-timeline">
   <div style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin-bottom:16px">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-      <h3 style="margin:0;font-size:13px;color:var(--muted)">📌 Annotations opérateur</h3>
+      <h3 style="margin:0;font-size:13px;color:var(--muted)">Annotations opérateur</h3>
       <button onclick="addAnnotation()" class="btn-primary" style="font-size:11px;padding:4px 12px">+ Ajouter</button>
     </div>
     <div id="ann-list" style="max-height:120px;overflow-y:auto"></div>
@@ -2041,9 +2012,9 @@ body.ir-active .topbar{{margin-top:28px}}
       <h2>ASN les plus agressifs (24h)</h2>
       {"<div class='empty-state'><p>Pas encore de données ASN (géo cache)</p></div>" if not asn_rows else f"<div class='table-wrap'><table><thead><tr><th>ASN</th><th>Opérateur</th><th style='text-align:right'>Bans</th><th style='text-align:right'>IPs</th><th></th></tr></thead><tbody>{asn_rows}</tbody></table></div>"}
     </div>
-    <div class="card">
-      <h2>Conteneurs Docker — {len(containers)} · {sum(1 for c in containers if 'Up' in c.get('Status',''))} actifs</h2>
-      <div class="grid g2" style="margin-top:4px">
+    <div class="card" style="grid-column:1/-1">
+      <h2>{len(containers)} conteneurs Docker actifs</h2>
+      <div class="grid g3" style="margin-top:4px">
         {containers_html or '<div style="color:#475569;font-size:13px">Aucun container détecté</div>'}
       </div>
     </div>
@@ -2051,11 +2022,13 @@ body.ir-active .topbar{{margin-top:28px}}
   <div class="card" style="margin-top:16px">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
       <h2 style="margin:0">Journal detector (live)</h2>
-      <button onclick="refreshLogs()" class="btn-primary" style="font-size:11px;padding:4px 12px">⟳ Refresh</button>
+      <button onclick="refreshLogs()" class="btn-primary" style="font-size:11px;padding:4px 12px">Actualiser</button>
     </div>
     <div id="live-logs" style="font-family:monospace;font-size:11px;color:#94a3b8;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;max-height:240px;overflow-y:auto;white-space:pre-wrap;word-break:break-all">Chargement...</div>
   </div>
 </div>
+<!-- ═══════════ ÉCRAN SANTÉ ═══════════ -->
+{ops_html}
 <!-- ═══════════ ÉCRAN 6 : WORKBENCH IP ═══════════ -->
 <div class="screen" id="screen-workbench">
   <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
@@ -2235,6 +2208,10 @@ function applyAutologout(){{
 // ── Notification Panel ──
 let _notifFilter='all';
 let _notifData=[];
+let _notifView='events';
+let _incidentData=[];
+let _activeIncident=null;
+let _incidentDetailOpen=false;
 let _notifReadTs=0;
 let _notifRefreshTimer=null;
 
@@ -2253,6 +2230,14 @@ function _notifIcon(cls){{
     'ban-auto':'🚨','ban-temp':'⚠️','honeypot':'🍯',
     'low-slow':'🐢','surveille':'👁','system':'⚡'
   }}[cls]||'•';
+}}
+function _escapeNotif(value){{
+  return String(value??'').replace(/[&<>"']/g,char=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[char]));
+}}
+function openNotificationWorkbench(button){{
+  const ip=button?.dataset.ip||'';
+  if(!/^\d{{1,3}}(\.\d{{1,3}}){{3}}$/.test(ip)||ip.split('.').some(part=>Number(part)>255))return;
+  openWorkbench(ip);
 }}
 function _tsRelative(ts){{
   try{{
@@ -2284,29 +2269,150 @@ async function loadNotifications(){{
     }}else if(pendingBar){{
       pendingBar.classList.remove('visible');
     }}
-    renderNotifList();
+    if(_notifView==='incidents'&&!_incidentDetailOpen)loadIncidents();else if(_notifView==='events')renderNotifList();
     updateNotifBadge();
   }}catch(e){{}}
 }}
-function renderNotifList(){{
+function switchNotifView(view,button){{
+  _notifView=view;
+  _incidentDetailOpen=false;
+  document.querySelectorAll('.notif-view-tab').forEach(tab=>{{
+    const active=tab===button;
+    tab.classList.toggle('active',active);
+    tab.setAttribute('aria-selected',active?'true':'false');
+  }});
+  const eventFilters=document.getElementById('notif-event-filters');
+  const incidentFilters=document.getElementById('incident-filters');
+  if(eventFilters)eventFilters.style.display=view==='events'?'flex':'none';
+  if(incidentFilters)incidentFilters.style.display=view==='incidents'?'flex':'none';
+  if(view==='incidents')loadIncidents();else renderNotifList();
+}}
+async function loadIncidents(){{
+  const key=localStorage.getItem('soc_api_key')||sessionStorage.getItem('soc_api_key')||'';
+  const query=new URLSearchParams();
+  const status=document.getElementById('incident-status-filter')?.value||'';
+  const severity=document.getElementById('incident-severity-filter')?.value||'';
+  if(status)query.set('status',status);
+  if(severity)query.set('severity',severity);
+  try{{
+    const response=await fetch('/action/incidents?'+query.toString(),{{headers:{{'X-SOC-Key':key}}}});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Chargement incidents impossible');
+    _incidentData=data.incidents||[];
+    renderIncidents();
+  }}catch(error){{
+    const list=document.getElementById('notif-list');
+    if(list)list.innerHTML='<div class="notif-empty">'+_escapeNotif(error.message)+'</div>';
+  }}
+}}
+function renderIncidents(){{
   const list=document.getElementById('notif-list');
   if(!list)return;
-  const items=_notifFilter==='all'?_notifData:_notifData.filter(n=>_notifClass(n.action)===_notifFilter);
   const countLabel=document.getElementById('notif-count-label');
-  if(countLabel)countLabel.textContent=`(${{items.length}})`;
+  const eventCount=_incidentData.reduce((total,incident)=>total+(Number(incident.count)||0),0);
+  if(countLabel)countLabel.textContent=`(${{_incidentData.length}} incidents · ${{eventCount}} événements)`;
+  if(!_incidentData.length){{list.innerHTML='<div class="notif-empty">Aucun incident sur la période</div>';return;}}
+  list.innerHTML=_incidentData.map(incident=>{{
+    const severity=_escapeNotif(incident.severity||'INFO');
+    const severityClass=severity==='CRITIQUE'?'critical':(severity==='AVERTISSEMENT'?'warning':'');
+    const ip=_escapeNotif(incident.ip||'');
+    const incidentId=_escapeNotif(incident.incident_id||'');
+    const actions=(incident.action_summary||[]).map(item=>_escapeNotif(item.action)+' ×'+Number(item.count||0)).join(' · ');
+    return `<article class="incident-card ${{severityClass}}">
+      <div class="incident-card-head"><span class="incident-ip">${{ip}}</span><span class="incident-status-badge">${{_escapeNotif(incident.status||'Nouveau')}}</span></div>
+      <div class="incident-meta">${{severity}} · ${{Number(incident.count)||0}} événement(s) · score max ${{Number(incident.score_max)||0}}<br>Première : ${{_escapeNotif(_tsRelative(incident.first_timestamp||''))}} · Dernière activité : ${{_escapeNotif(_tsRelative(incident.last_timestamp||''))}}<br>${{actions}}</div>
+      <div class="incident-card-actions"><button type="button" class="incident-action-btn" onclick="openIncidentDetail('${{incidentId}}')">Détails / traiter</button><button type="button" class="incident-action-btn" data-ip="${{ip}}" onclick="openNotificationWorkbench(this)">Investiguer IP</button></div>
+    </article>`;
+  }}).join('');
+}}
+function renderScoreBreakdown(breakdown){{
+  if(!breakdown)return '<div class="incident-score">Explication indisponible pour cet événement historique.</div>';
+  const bonus=value=>`${{Number(value)>0?'+':''}}${{Number(value)||0}}`;
+  const components=[
+    ['AbuseIPDB',String(Number(breakdown.base_score)||0)],
+    ['Threat Intelligence',bonus(breakdown.threat_intel_bonus)],
+    [`Récidive · ${{Number(breakdown.recurrence_count_7d)||0}} en 7 j`,bonus(breakdown.recurrence_bonus)],
+    [`Pays · ${{_escapeNotif(breakdown.country||'non disponible')}}`,bonus(breakdown.country_bonus)],
+    [`Horaire · ${{breakdown.time_context==='night_or_weekend'?'nuit / week-end':'heures normales'}}`,bonus(breakdown.time_bonus)],
+  ];
+  const rows=components.map(([label,value])=>`<div class="incident-score-row"><span>${{_escapeNotif(label)}}</span><b>${{_escapeNotif(value)}}</b></div>`).join('');
+  const cap=Number(breakdown.cap_amount)||0;
+  const capText=cap>0?`Plafond appliqué : +${{cap}}, score final limité à 100.`:'Plafond non appliqué.';
+  return `<div class="incident-score" aria-label="Explication du score"><div style="font-weight:700;margin-bottom:5px">Score enregistré : ${{Number(breakdown.final_score)||0}} / 100</div>${{rows}}<div class="incident-score-note">Total brut : ${{Number(breakdown.uncapped_total)||0}} · ${{capText}}<br>Facteurs enregistrés au moment de la décision; explication informative uniquement.</div></div>`;
+}}
+async function openIncidentDetail(incidentId){{
+  const key=localStorage.getItem('soc_api_key')||sessionStorage.getItem('soc_api_key')||'';
+  try{{
+    const response=await fetch('/action/incidents/'+encodeURIComponent(incidentId),{{headers:{{'X-SOC-Key':key}}}});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Détail incident indisponible');
+    _activeIncident=data.incident;
+    _incidentDetailOpen=true;
+    renderIncidentDetail();
+  }}catch(error){{showToast(error.message,false);}}
+}}
+function renderIncidentDetail(){{
+  const list=document.getElementById('notif-list');
+  const incident=_activeIncident;
+  if(!list||!incident)return;
+  const events=(incident.events||[]).map(event=>`<div class="incident-event"><b>${{_escapeNotif(event.ts)}}</b> · ${{_escapeNotif(event.action)}} · score ${{Number(event.score)||0}}<br>${{_escapeNotif(event.reason||'')}}</div>`).join('');
+  const statuses=['Nouveau','En cours','Résolu'].map(status=>`<option ${{incident.status===status?'selected':''}}>${{status}}</option>`).join('');
+  list.innerHTML=`<div class="incident-detail"><button type="button" class="incident-action-btn" onclick="closeIncidentDetail()">← Retour</button><h3 style="margin:12px 0;color:var(--text)">${{_escapeNotif(incident.ip)}} · ${{_escapeNotif(incident.severity)}}</h3><h4 style="margin:12px 0 6px">Pourquoi ce score ?</h4>${{renderScoreBreakdown(incident.score_breakdown)}}<label for="incident-detail-status">État</label><select class="incident-filter" id="incident-detail-status">${{statuses}}</select><label for="incident-detail-notes">Notes opérateur</label><textarea id="incident-detail-notes" maxlength="2000">${{_escapeNotif(incident.notes||'')}}</textarea><button type="button" class="incident-action-btn" onclick="saveIncidentUpdate()">Enregistrer</button><h4 style="margin:16px 0 6px">Historique (${{(incident.events||[]).length}} événements)</h4>${{events||'<div class="notif-empty">Aucun événement chargé</div>'}}</div>`;
+}}
+function closeIncidentDetail(){{
+  _incidentDetailOpen=false;
+  loadIncidents();
+}}
+async function saveIncidentUpdate(){{
+  if(!_activeIncident)return;
+  const key=localStorage.getItem('soc_api_key')||sessionStorage.getItem('soc_api_key')||'';
+  const status=document.getElementById('incident-detail-status')?.value||'';
+  const notes=document.getElementById('incident-detail-notes')?.value||'';
+  try{{
+    const response=await fetch('/action/incidents/'+encodeURIComponent(_activeIncident.incident_id),{{method:'PATCH',headers:{{'Content-Type':'application/json','X-SOC-Key':key}},body:JSON.stringify({{status,notes}})}});
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.error||'Enregistrement impossible');
+    _activeIncident=data.incident;
+    renderIncidentDetail();
+    showToast('Incident mis à jour',true);
+  }}catch(error){{showToast(error.message,false);}}
+}}
+function renderNotifList(){{
+  if(_notifView!=='events')return;
+  const list=document.getElementById('notif-list');
+  if(!list)return;
+  const items=_notifData.filter(_notificationMatchesFilter);
+  const countLabel=document.getElementById('notif-count-label');
+  const occurrenceCount=items.reduce((total,n)=>total+(Number(n.count)||1),0);
+  if(countLabel)countLabel.textContent=`(${{items.length}} incidents · ${{occurrenceCount}} événements)`;
   if(!items.length){{list.innerHTML='<div class="notif-empty">Aucune notification</div>';return;}}
   list.innerHTML=items.map(n=>{{
     const cls=_notifClass(n.action);
     const isNew=new Date(n.timestamp.replace(' ','T')).getTime()>_notifReadTs;
-    return`<div class="notif-item${{isNew?' unread':''}} ${{cls}}">
+    const count=Number(n.count)||1;
+    const action=_escapeNotif(n.action||'EVENT');
+    const ip=_escapeNotif(n.ip||'');
+    const reason=_escapeNotif(n.reason||'').slice(0,120);
+    const severity=_escapeNotif(n.severity||'INFO');
+    const severityClass=severity==='CRITIQUE'?'critical':(severity==='AVERTISSEMENT'?'warning':'');
+    const first=_escapeNotif(_tsRelative(n.first_timestamp||n.timestamp));
+    const latest=_escapeNotif(_tsRelative(n.timestamp));
+    return`<div class="notif-item${{isNew?' unread':''}} ${{cls}}" role="group" aria-label="${{action}}, ${{count}} occurrence(s)">
       <div class="notif-dot ${{cls}}"></div>
       <div class="notif-content">
-        <div class="notif-action ${{cls}}">${{_notifIcon(cls)}} ${{n.action||'EVENT'}}</div>
-        <div class="notif-msg">${{n.ip?`<b>${{n.ip}}</b> — `:''}}<span style="color:var(--muted)">${{(n.reason||'').replace(/</g,'&lt;').slice(0,90)}}</span>${{n.score?' <b style="color:#f87171">'+n.score+'%</b>':''}}</div>
-        <div class="notif-ts">${{_tsRelative(n.timestamp)}}</div>
+        <div class="notif-action ${{cls}}">${{_notifIcon(cls)}} ${{action}}<span class="notif-severity ${{severityClass}}">${{severity}}</span><span class="notif-count-badge">${{count}} occurrence(s)</span></div>
+        <div class="notif-msg">${{ip?`<b>${{ip}}</b> — `:''}}<span style="color:var(--muted)">${{reason}}</span>${{n.score?' <b style="color:#f87171">'+_escapeNotif(n.score)+'%</b>':''}}</div>
+        <div class="notif-ts">Première : ${{first}} · Dernière activité : ${{latest}}</div>
+        ${{ip?`<button type="button" class="notif-investigate" data-ip="${{ip}}" aria-label="Investiguer l’IP ${{ip}}" onclick="openNotificationWorkbench(this)">Investiguer l’IP</button>`:''}}
       </div>
     </div>`;
   }}).join('');
+}}
+function _notificationMatchesFilter(notification){{
+  if(_notifFilter==='all')return true;
+  if(_notifFilter==='critical')return notification.severity==='CRITIQUE';
+  if(_notifFilter==='warning')return notification.severity==='AVERTISSEMENT';
+  return _notifClass(notification.action)===_notifFilter;
 }}
 function updateNotifBadge(){{
   const badge=document.getElementById('notif-badge');
@@ -2636,6 +2742,7 @@ function animateGauge(){{
   requestAnimationFrame(step);
 }}
 
+{HOME_JS}
 // ── Navigation ──
 function showScreen(id){{
   document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));
@@ -2648,7 +2755,7 @@ function showScreen(id){{
   const ddi=document.getElementById('dnav-'+navId); if(ddi)ddi.classList.add('active');
   if(id==='security'&&window._leafletMap) setTimeout(()=>window._leafletMap.invalidateSize(),50);
   if(id==='performance') setTimeout(()=>window.dispatchEvent(new Event('resize')),50);
-  if(id==='overview'){{setTimeout(animateCounters,50);setTimeout(animateGauge,80);}}
+  if(id==='overview') setTimeout(()=>window.dispatchEvent(new Event('resize')),50);
   sessionStorage.setItem('soc_screen',id);
 }}
 (function(){{const s=sessionStorage.getItem('soc_screen');if(s)showScreen(s);}})();
@@ -2748,10 +2855,10 @@ function handleOverlayClick(e){{
   if(!el)return;
   function update(){{
     const mins=Math.floor((Date.now()-genTime)/60000);
-    if(mins<1){{el.textContent="⟳ à l'instant";el.className='age-indicator fresh';}}
-    else if(mins<10){{el.textContent=`⟳ il y a ${{mins}}min`;el.className='age-indicator fresh';}}
-    else if(mins<20){{el.textContent=`⟳ il y a ${{mins}}min`;el.className='age-indicator';}}
-    else{{el.textContent=`⟳ il y a ${{mins}}min`;el.className='age-indicator stale';}}
+    if(mins<1){{el.textContent="à l'instant";el.className='age-indicator fresh';}}
+    else if(mins<10){{el.textContent=`il y a ${{mins}} min`;el.className='age-indicator fresh';}}
+    else if(mins<20){{el.textContent=`il y a ${{mins}} min`;el.className='age-indicator';}}
+    else{{el.textContent=`il y a ${{mins}} min`;el.className='age-indicator stale';}}
   }}
   update();
   setInterval(update,30000);
@@ -2802,7 +2909,6 @@ function filterTable(tableId,inputId){{
     tooltip:{{trigger:'axis',axisPointer:{{type:'shadow'}}}},
     legend:{{textStyle:{{color:'#94a3b8',fontSize:11}},top:4}},
     grid:{{top:36,bottom:52,left:40,right:12,containLabel:true}},
-    dataZoom:[{{type:'slider',height:18,bottom:4,borderColor:'#1e2942',fillerColor:'rgba(99,102,241,0.15)',handleStyle:{{color:'#6366f1'}},textStyle:{{color:'#64748b',fontSize:10}}}}],
     xAxis:{{type:'category',data:{hist_labels_js},axisLabel:{{color:'#64748b',fontSize:11}},axisLine:{{lineStyle:{{color:'#1e2942'}}}},splitLine:{{show:false}}}},
     yAxis:{{type:'value',axisLabel:{{color:'#64748b',fontSize:11}},splitLine:{{lineStyle:{{color:'#1e2942'}}}},minInterval:1}},
     series:[
@@ -2902,9 +3008,12 @@ function hmDrilldown(day,hour,count){{
 
 // ── Carte Leaflet ──
 (function(){{
-  const map=L.map('geomap',{{zoomControl:true,attributionControl:false}}).setView([20,10],2);
+  const map=L.map('geomap',{{zoomControl:true,attributionControl:true}}).setView([20,10],2);
   window._leafletMap=map;
-  L.tileLayer('https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png',{{subdomains:'abcd',maxZoom:19}}).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',{{
+    maxZoom:19,
+    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+  }}).addTo(map);
   {geo_markers_js}
 }})();
 
@@ -2975,11 +3084,12 @@ function exportTable(tableId,name){{
 
 // ── Ctrl+K Global Search ──
 const _cmdk_nav=[
-  {{id:'overview',icon:'🏠',label:'Vue globale',hint:'Écran principal'}},
+  {{id:'overview',icon:'🏠',label:'Accueil',hint:'Écran principal'}},
   {{id:'security',icon:'🔒',label:'Sécurité',hint:'IPs, carte, audit'}},
   {{id:'performance',icon:'📈',label:'Performance',hint:'CPU, RAM, heatmap'}},
   {{id:'timeline',icon:'🕒',label:'Timeline',hint:'Événements 24h'}},
   {{id:'infra',icon:'🖥️',label:'Infrastructure',hint:'Services, Docker'}},
+  {{id:'ops',icon:'🩺',label:'Santé',hint:'Alertes, ports, certificats, disque'}},
 ];
 let _cmdk_sel=0;
 function openCmdK(){{
@@ -3026,6 +3136,7 @@ document.addEventListener('keydown',function(e){{
   else if(e.key==='3')showScreen('performance');
   else if(e.key==='4')showScreen('timeline');
   else if(e.key==='5')showScreen('infra');
+  else if(e.key==='6')showScreen('ops');
   else if(e.key==='b'||e.key==='B'){{e.preventDefault();const ip=prompt('Bannir IP:');if(ip)banIP(ip);}}
   else if(e.key==='?')openCmdK();
 }});
@@ -3048,10 +3159,10 @@ function openIR(){{
   const rows=[...document.querySelectorAll('#ip-table tbody tr')].slice(0,5);
   document.getElementById('ir-top-ips').innerHTML=rows.length?rows.map(r=>{{
     const cells=[...r.cells];
-    return `<div style="display:flex;justify-content:space-between"><span style="color:#a5b4fc">${{cells[0]?.textContent?.split('🔴')[1]?.split('🟡')[1]?.trim()||cells[0]?.textContent?.trim()}}</span><span style="color:#ef4444">${{cells[1]?.textContent?.trim()}} tent.</span></div>`;
+    return `<div style="display:flex;justify-content:space-between"><span style="color:#a5b4fc">${{r.dataset.ip}}</span><span style="color:#ef4444">${{cells[1]?.textContent?.trim()}} tent.</span></div>`;
   }}).join(''):'<div style="color:#475569">Aucune IP active</div>';
   document.getElementById('ir-actions').innerHTML=`
-    <button onclick="askAIWithPrompt('Analyse de menace urgente : niveau ${{score}}/100, que faire maintenant ?')" class="btn-danger" style="text-align:left">🤖 Analyse IA urgente</button>
+    <button onclick="askAIWithPrompt('Analyse de menace urgente : niveau ${{score}}/100, que faire maintenant ?')" class="btn-danger" style="text-align:left">Analyse IA urgente</button>
     <button onclick="sendReport(this)" class="btn-primary" style="text-align:left">📋 Générer rapport maintenant</button>
     <button onclick="showScreen('security');closeIR()" style="background:#1e1b4b;border:1px solid #4338ca;color:#a5b4fc;padding:8px;border-radius:6px;cursor:pointer;text-align:left">🔒 Aller à Sécurité</button>
   `;
@@ -3139,7 +3250,7 @@ function openWorkbench(ip){{
     return `<tr><td style="font-size:11px;color:#64748b">${{cells[0]?.textContent}}</td><td>${{cells[2]?.innerHTML}}</td><td style="color:#f59e0b">${{cells[3]?.textContent}}</td></tr>`;
   }}).join(''):'<tr><td colspan="3" style="color:#475569;text-align:center">Aucune action récente</td></tr>';
   document.getElementById('wb-geo').innerHTML='N/A';
-  document.getElementById('nav-workbench').style.display='block';
+  document.getElementById('nav-workbench').style.display='flex';
   showScreen('workbench');
   // F15 — Charger et afficher le score history
   loadWbScoreHistory(ip);
@@ -3272,13 +3383,11 @@ function toggleTheme(){{
   const b=document.body;
   const light=b.classList.toggle('theme-light');
   localStorage.setItem('soc_theme',light?'light':'dark');
-  document.getElementById('theme-toggle').textContent=light?'☀️':'🌙';
 }}
 (function(){{
   if(localStorage.getItem('soc_theme')==='light'){{
     document.body.classList.add('theme-light');
     const btn=document.getElementById('theme-toggle');
-    if(btn)btn.textContent='☀️';
   }}
 }})();
 </script>
@@ -3300,7 +3409,7 @@ function toggleTheme(){{
     except Exception as _e:
         print(f"[Dashboard] ⚠ manifest.json non créé : {_e}")
 
-    return html
+    return retheme(html)
 
 # ─────────────────────────────────────────
 # MAIN

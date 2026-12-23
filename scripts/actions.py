@@ -19,11 +19,28 @@ from functools import wraps
 import sys
 sys.path.insert(0, os.path.dirname(__file__))
 try:
-    from soc_db import db_get_score_history, db_get_audit, db_get_threat_pattern
+    from soc_db import (
+        INCIDENT_STATUSES,
+        db_get_incident_case,
+        db_get_incident_cases,
+        db_get_incident_events,
+        db_get_score_history,
+        db_get_audit,
+        db_get_threat_pattern,
+        db_update_incident_case,
+        db_upsert_incident,
+    )
     DB_AVAILABLE = True
 except ImportError:
     DB_AVAILABLE = False
+    INCIDENT_STATUSES = {"Nouveau", "En cours", "Résolu"}
     def db_get_threat_pattern(ip): return {}
+    def db_get_incident_case(incident_id): return None
+    def db_get_incident_cases(): return []
+    def db_get_incident_events(days=30, limit=20000): return []
+    def db_update_incident_case(incident_id, status, notes): return False
+    def db_upsert_incident(incident): pass
+from incidents import group_audit_events
 try:
     from flask_limiter import Limiter
     from flask_limiter.util import get_remote_address
@@ -52,7 +69,7 @@ if _limiter_ok:
 ACTIONS_KEY   = os.environ.get("SOC_ACTIONS_KEY", "")
 DASHBOARD_PWD = os.environ.get("SOC_DASHBOARD_PWD", "")  # Mot de passe mire de connexion (distinct de la clé API)
 OLLAMA_URL   = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = "qwen2.5:3b"
+OLLAMA_MODEL = "qwen3.5:2b"
 IP_RE        = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
 # ─────────────────────────────────────────
@@ -209,7 +226,7 @@ Maximum 150 mots."""
     try:
         r = requests.post(
             OLLAMA_URL,
-            json={"model": OLLAMA_MODEL, "prompt": full_prompt, "stream": False},
+            json={"model": OLLAMA_MODEL, "prompt": full_prompt, "stream": False, "think": False},
             timeout=120
         )
         response = r.json().get("response", "").strip()
@@ -312,6 +329,13 @@ SOC_CONFIG_DEFAULTS = {
     "sse_interval": 30,
     "autologout": 0,
     "notif_level": "all",
+    "mail_mode": "immediate",
+    "mail_digest_hours": 4,
+    "mail_types_ban_auto": True,
+    "mail_types_ban_temp": True,
+    "mail_types_honeypot": True,
+    "mail_types_low_slow": True,
+    "mail_types_system": True,
     "oncall": False,
     "oncall_name": "David",
     "f2b_bantime": 3600,
@@ -391,6 +415,25 @@ def set_config():
             cfg[k] = str(data[k])[:50]
     if "notif_level" in data and data["notif_level"] in ("all", "critical", "multi"):
         cfg["notif_level"] = data["notif_level"]
+    if "mail_mode" in data and data["mail_mode"] in ("immediate", "digest"):
+        cfg["mail_mode"] = data["mail_mode"]
+    if "mail_digest_hours" in data:
+        try:
+            digest_hours = int(data["mail_digest_hours"])
+            if digest_hours in (1, 2, 4, 6, 12, 24):
+                cfg["mail_digest_hours"] = digest_hours
+        except (ValueError, TypeError):
+            pass
+    mail_type_keys = (
+        "mail_types_ban_auto",
+        "mail_types_ban_temp",
+        "mail_types_honeypot",
+        "mail_types_low_slow",
+        "mail_types_system",
+    )
+    for key in mail_type_keys:
+        if isinstance(data.get(key), bool):
+            cfg[key] = data[key]
     try:
         with open(SOC_CONFIG_FILE, "w") as f:
             json.dump(cfg, f, indent=2)
@@ -683,6 +726,43 @@ def block_asn():
     })
 
 
+def group_notifications(rows):
+    """Aggregate repeated audit events by action and source IP."""
+    grouped = {}
+    critical_actions = {"BAN_AUTO", "BAN_OLLAMA", "BAN_GEO", "BAN_SUBNET24", "BAN_ECHEC", "HONEYPOT"}
+    warning_actions = {"BAN_TEMP", "DRYRUN_BAN", "DRYRUN_BAN_TEMP", "LOW_SLOW"}
+    for row in rows:
+        action = str(row.get("action", "EVENT"))
+        ip = str(row.get("ip", ""))
+        reason = str(row.get("reason", ""))
+        severity = "CRITIQUE" if action in critical_actions else (
+            "AVERTISSEMENT" if action in warning_actions else "INFO"
+        )
+        key = (action, ip) if ip else (action, reason)
+        timestamp = str(row.get("timestamp", ""))
+        if key not in grouped:
+            grouped[key] = {
+                **row,
+                "count": 0,
+                "first_timestamp": timestamp,
+                "timestamp": timestamp,
+                "score": str(row.get("score", "0")),
+                "severity": severity,
+            }
+        item = grouped[key]
+        item["count"] += 1
+        if timestamp and (not item["first_timestamp"] or timestamp < item["first_timestamp"]):
+            item["first_timestamp"] = timestamp
+        if timestamp >= item["timestamp"]:
+            item["timestamp"] = timestamp
+            item["reason"] = reason
+        try:
+            item["score"] = str(max(int(item["score"]), int(row.get("score", 0))))
+        except (ValueError, TypeError):
+            pass
+    return sorted(grouped.values(), key=lambda item: item["timestamp"], reverse=True)
+
+
 @app.route("/notifications", methods=["GET"])
 @require_key
 def get_notifications():
@@ -705,7 +785,7 @@ def get_notifications():
                         "score":     parts[3],
                         "reason":    parts[4] if len(parts) > 4 else ""
                     })
-        rows = rows[-limit:][::-1]
+        rows = group_notifications(rows[-limit:])
         # Ajouter les events du digest buffer s'il existe
         digest_path = "/home/ubuntu/secops/mail_digest_buffer.json"
         pending_count = 0
@@ -716,6 +796,99 @@ def get_notifications():
         return jsonify({"ok": True, "notifications": rows, "total": len(rows), "digest_pending": pending_count})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+
+
+INCIDENT_ID_RE = re.compile(r"^[a-f0-9]{24}$")
+INCIDENT_SEVERITIES = {"INFO", "AVERTISSEMENT", "CRITIQUE"}
+
+
+def refresh_incident_cases():
+    """Refresh derived group fields from audit rows while preserving operator metadata."""
+    event_groups = group_audit_events(db_get_incident_events(days=365, limit=50000), gap_minutes=60)
+    events_by_id = {}
+    score_breakdowns_by_id = {}
+    for incident in event_groups:
+        db_upsert_incident(incident)
+        events_by_id[incident["incident_id"]] = incident["events"]
+        score_breakdowns_by_id[incident["incident_id"]] = incident.get("score_breakdown")
+    cases = db_get_incident_cases()
+    for case in cases:
+        case["events"] = events_by_id.get(case["incident_id"], [])
+        case["score_breakdown"] = score_breakdowns_by_id.get(case["incident_id"])
+    return cases
+
+
+@app.route("/incidents", methods=["GET"])
+@require_key
+def list_incidents():
+    if not DB_AVAILABLE:
+        return jsonify({"ok": False, "error": "Stockage incidents indisponible"}), 503
+    status = request.args.get("status")
+    severity = request.args.get("severity")
+    if status and status not in INCIDENT_STATUSES:
+        return jsonify({"ok": False, "error": "Filtre statut invalide"}), 400
+    if severity and severity not in INCIDENT_SEVERITIES:
+        return jsonify({"ok": False, "error": "Filtre sévérité invalide"}), 400
+    try:
+        limit = min(max(int(request.args.get("limit", 100)), 1), 200)
+        cases = refresh_incident_cases()
+        if status:
+            cases = [case for case in cases if case["status"] == status]
+        if severity:
+            cases = [case for case in cases if case["severity"] == severity]
+        cases = cases[:limit]
+        for case in cases:
+            case.pop("events", None)
+        return jsonify({"ok": True, "incidents": cases, "total": len(cases)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/incidents/<incident_id>", methods=["GET"])
+@require_key
+def get_incident(incident_id):
+    if not DB_AVAILABLE:
+        return jsonify({"ok": False, "error": "Stockage incidents indisponible"}), 503
+    if not INCIDENT_ID_RE.fullmatch(incident_id):
+        return jsonify({"ok": False, "error": "Identifiant incident invalide"}), 400
+    try:
+        case = next((item for item in refresh_incident_cases() if item["incident_id"] == incident_id), None)
+        if not case:
+            return jsonify({"ok": False, "error": "Incident introuvable"}), 404
+        return jsonify({"ok": True, "incident": case})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/incidents/<incident_id>", methods=["PATCH"])
+@require_key
+def update_incident(incident_id):
+    if not DB_AVAILABLE:
+        return jsonify({"ok": False, "error": "Stockage incidents indisponible"}), 503
+    if not INCIDENT_ID_RE.fullmatch(incident_id):
+        return jsonify({"ok": False, "error": "Identifiant incident invalide"}), 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) - {"status", "notes"}:
+        return jsonify({"ok": False, "error": "Payload incident invalide"}), 400
+    if not data:
+        return jsonify({"ok": False, "error": "Aucune modification fournie"}), 400
+    current = db_get_incident_case(incident_id)
+    if not current:
+        return jsonify({"ok": False, "error": "Incident introuvable"}), 404
+    status = data.get("status", current["status"])
+    notes = data.get("notes", current["notes"])
+    if not isinstance(status, str) or status not in INCIDENT_STATUSES:
+        return jsonify({"ok": False, "error": "Statut incident invalide"}), 400
+    if not isinstance(notes, str) or len(notes) > 2000:
+        return jsonify({"ok": False, "error": "La note doit contenir au maximum 2000 caractères"}), 400
+    try:
+        if not db_update_incident_case(incident_id, status, notes):
+            return jsonify({"ok": False, "error": "Incident introuvable"}), 404
+        return jsonify({"ok": True, "incident": db_get_incident_case(incident_id)})
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
 
 
 @app.route("/digest/flush", methods=["POST"])

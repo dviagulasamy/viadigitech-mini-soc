@@ -19,19 +19,24 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 - **Réponse graduée** (F9) : composite ≥ 80 → BAN_AUTO, 70-79 → BAN_TEMP, 40-69 → Ollama, <40 → SURVEILLE
 - **Alerte seuil composite** (F18) : notification Telegram si le score moyen 24h dépasse un seuil configurable
 - **Threat Intelligence** (F7) : Feodo Tracker (botnets C2) + AlienVault OTX (optionnel), cache 1h
-- **Honeypot SSH** (F3) : port 2222 — ban immédiat + alerte Telegram 🍯
+- **Honeypot SSH** (F3) : port 2222 — ban immédiat + alerte Telegram 🍯 (1 max par heure), ignore les IP de confiance de Fail2Ban
+- **Alertes système** : CPU (charge moyenne 15 min), RAM et disque à 90 %, au plus un rappel toutes les 6 h
+- **Incidents** : événements regroupés par IP, avec état, sévérité et notes
 - **Détection Low & Slow** (F4) : 10-200 tentatives/24h sous le radar Fail2Ban
 - **Ban /24 automatique** : ≥ 3 IPs distinctes d'un bloc /24 en 1h → BAN_SUBNET24
 
 ### Intelligence artificielle
-- **Ollama qwen2.5:3b** : décisions zone grise (40-69), analyse urgente en mode IR
+- **Ollama qwen3.5:2b** : décisions zone grise (40-69) au format JSON imposé, analyse urgente en mode IR, questions depuis l'accueil
+- **Limite connue** : sur un petit modèle local, la zone grise aboutit presque toujours à un ban ; relire ces décisions
 - **IA prédictive** (F6) : chaque lundi, analyse patterns de la semaine → tendances, vecteurs émergents, 3 recommandations
 - **Rapport hebdomadaire** (F5) : bilan 7j vs semaine précédente, top IPs géolocalisées, analyse IA
 
-### Dashboard V11 (7 écrans)
-- **Login premium** (V7) : glassmorphism, orbes CSS animées, shield SVG pulsant
-- **Vue globale** : jauge SVG radiale 270° animée (V2), compteurs incrémentaux (V3), sparklines gradient fill (V9)
-- **IA & Prédictive** (F19) : écran dédié — 4 onglets Synthèse / Sécurité / Performance / 🔮 Prédictive
+### Dashboard (8 écrans)
+- **Accueil** : situation, dernières 24 h, points à traiter, décisions récentes, question à l'IA
+- **Santé** : alertes envoyées, prévision disque, ports exposés, certificats, conteneurs arrêtés
+- **Analyses IA** (F19) : Synthèse / Sécurité / Performance / Prédictive
+- **Sécurité, Performance, Chronologie, Infrastructure, Workbench IP**
+- **Thèmes sombre et clair**, affichage mobile
 - **Mode IR dramatisé** (V8) : bannière rouge défilante + irBodyPulse, playbooks interactifs (F13)
 - **Workbench IP** : profil complet + sparkline score composite 30j (F15) + analyse IA + historique
 - **Heatmap interactive** (V6) : tooltips riches avec niveau de sévérité coloré au survol
@@ -44,7 +49,7 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 ### Alertes & rapports
 - **Telegram** : BAN_GEO 🌍, BAN_AUTO 🚨, BAN_TEMP ⚠️, Honeypot 🍯, Low&Slow 🐢, BAN_SUBNET24
 - **Digest Telegram** (F16) : regroupement configurable des alertes Telegram (immédiat ou digest)
-- **Rapport quotidien** (7h) : HTML dark mode, sujet dynamique par niveau de menace
+- **Rapport quotidien** (7h) : HTML en thème clair, sujet dynamique par niveau de menace
 - **Rapport hebdomadaire** (vendredi 8h) : bilan, sparkbars, comparatif S-1
 - **Rapport mensuel** (1er du mois) : top /24, comparatif M-1
 
@@ -55,9 +60,14 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 | Composant | Rôle |
 |-----------|------|
 | `detector.py` | SOAR core : geo-blocking F14, scoring composite F8, réponse graduée F9, TI F7, low&slow F4, subnet ban, threshold alert F18, digest Telegram F16 |
-| `dashboard.py` | Dashboard HTML V11 — 7 écrans, écran IA F19, workbench sparkline F15, SSE mobile F20, settings geo F14 |
-| `actions.py` | API Flask port 8022 — 25 endpoints, /threat/ip F15, /block/country F14 |
-| `soc_db.py` | **Nouveau** — SQLite F17 : audit_actions, score_history, threat_patterns, migration transparente |
+| `dashboard.py` | Dashboard HTML — 8 écrans, écran IA F19, workbench sparkline F15, SSE mobile F20, settings geo F14 |
+| `dashboard_home.py` | Accueil : situation, points à traiter, décisions |
+| `dashboard_ops.py` | Écran Santé (lecture seule) |
+| `dashboard_theme.py` | Couleurs sombre / clair, typographie |
+| `incidents.py` | Regroupement des événements en incidents |
+| `run_job.sh` | Lance un script avec les variables de `.env` |
+| `actions.py` | API Flask port 8022 — 30 routes, /threat/ip F15, /block/country F14, /incidents |
+| `soc_db.py` | SQLite F17 : audit_actions, score_history, threat_patterns, migration transparente |
 | `ti_feeds.py` | Threat Intelligence — Feodo Tracker + OTX, cache TTL 1h |
 | `predict_ai.py` | Analyse prédictive IA lundi → last_ai_summary.json["predictive"] |
 | `honeypot.py` | Honeypot TCP port 2222 — ban immédiat (systemd) |
@@ -66,7 +76,7 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 | `report_weekly.py` | Rapport hebdomadaire HTML |
 | `report_monthly.py` | Rapport mensuel HTML |
 | `rag_ingest.py` | Ingestion rapports dans AnythingLLM |
-| Ollama `qwen2.5:3b` | LLM local pour analyses SOC |
+| Ollama `qwen3.5:2b` | LLM local pour analyses SOC |
 | Fail2Ban | Bannissement SSH progressif |
 | Nginx Proxy Manager | Reverse proxy Docker |
 | **SQLite** | Persistance audit_actions + score_history (WAL mode) |
@@ -79,8 +89,13 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 viadigitech-mini-soc/
 ├── scripts/
 │   ├── detector.py          # SOAR core — geo-blocking, scoring, TI, low&slow
-│   ├── dashboard.py         # Dashboard V11 — 7 écrans, IA screen, workbench sparkline
-│   ├── actions.py           # API Flask 25 endpoints
+│   ├── dashboard.py         # Dashboard — 8 écrans
+│   ├── dashboard_home.py    # Accueil
+│   ├── dashboard_ops.py     # Écran Santé
+│   ├── dashboard_theme.py   # Thèmes sombre / clair
+│   ├── incidents.py         # Regroupement en incidents
+│   ├── run_job.sh           # Lanceur cron (charge .env)
+│   ├── actions.py           # API Flask
 │   ├── soc_db.py            # SQLite F17 — audit + score history + threat patterns
 │   ├── ti_feeds.py          # TI feeds (Feodo + OTX)
 │   ├── honeypot.py          # Honeypot port 2222
@@ -93,6 +108,7 @@ viadigitech-mini-soc/
 ├── systemd/
 │   ├── soc-actions.service  # Service API Flask
 │   └── soc-honeypot.service # Service honeypot
+├── tests/                   # Tests pytest du dashboard
 ├── docs/                    # Archives versions précédentes
 ├── cron/                    # Configuration crontab
 ├── legacy/                  # Anciens scripts bash
@@ -107,11 +123,13 @@ viadigitech-mini-soc/
 
 ### Prérequis
 - Ubuntu 22.04, Python 3.10+
-- Fail2Ban, Postfix, Ollama (qwen2.5:3b)
+- Fail2Ban, Postfix, Ollama récent (testé avec 0.40.25) et le modèle : `ollama pull qwen3.5:2b`
 - Clé AbuseIPDB (gratuit, 1000 req/jour)
 - Bot Telegram (optionnel)
 
-### Variables d'environnement (crontab + `/etc/soc-actions.env`)
+### Variables d'environnement
+
+Dans `/home/ubuntu/secops/.env` (tâches cron) et `/etc/soc-actions.env` (services), en `chmod 600`. Ne jamais mettre de secret dans la crontab.
 
 ```bash
 SOC_MAIL_FROM=secops@votredomaine.com
@@ -126,15 +144,17 @@ OTX_KEY=<clé_alienvault>             # optionnel
 
 ### Crontab
 
+Exemple complet : `cron/crontab-ubuntu.txt`.
+
 ```bash
-*/15 * * * *  python3 /home/ubuntu/secops/detector.py >> detector.log 2>&1
-*/15 * * * *  python3 /home/ubuntu/secops/dashboard.py >> dashboard.log 2>&1
-*/30 * * * *  python3 /home/ubuntu/secops/soc_healthcheck.py >> healthcheck.log 2>&1
-0 7  * * *    python3 /home/ubuntu/secops/report.py >> report.log 2>&1
-0 7  * * *    python3 /home/ubuntu/secops/rag_ingest.py >> rag_ingest.log 2>&1
-0 7  * * 1    python3 /home/ubuntu/secops/predict_ai.py >> predict_ai.log 2>&1
-0 8  * * 5    python3 /home/ubuntu/secops/report_weekly.py >> report_weekly.log 2>&1
-0 7  1 * *    python3 /home/ubuntu/secops/report_monthly.py >> report_monthly.log 2>&1
+*/15 * * * *  /home/ubuntu/secops/run_job.sh detector.py >> detector.log 2>&1
+*/15 * * * *  /home/ubuntu/secops/run_job.sh dashboard.py >> dashboard.log 2>&1
+*/30 * * * *  /home/ubuntu/secops/run_job.sh soc_healthcheck.py >> healthcheck.log 2>&1
+0 7  * * *    /home/ubuntu/secops/run_job.sh report.py >> report.log 2>&1
+0 7  * * *    /home/ubuntu/secops/run_job.sh rag_ingest.py >> rag_ingest.log 2>&1
+0 7  * * 1    /home/ubuntu/secops/run_job.sh predict_ai.py >> predict_ai.log 2>&1
+0 8  * * 5    /home/ubuntu/secops/run_job.sh report_weekly.py >> report_weekly.log 2>&1
+0 7  1 * *    /home/ubuntu/secops/run_job.sh report_monthly.py >> report_monthly.log 2>&1
 ```
 
 ### Services systemd
@@ -169,7 +189,8 @@ sudo systemctl enable --now soc-actions soc-honeypot
 | **Post-Sprint** | Notification bell, digest email configurable, filtres mail par type |
 | **V10.2** | Redirect graph.viadigitech.com, topbar mobile responsive, fix DOM workbench |
 | **V11.0** | Geo-blocking F14, score history F15, digest Telegram F16, SQLite F17, alertes seuil F18, écran IA F19, SSE mobile F20 |
+| **Décembre 2026** | Incidents, nouvel accueil, écran Santé, thèmes revus, qwen3.5:2b, moins de fausses alertes, secrets hors crontab |
 
 ---
 
-*ViaDigiTech Mini-SOC — V11.0 — 10 juin 2026*
+*ViaDigiTech Mini-SOC — V11.0 — mis à jour le 23 décembre 2026*

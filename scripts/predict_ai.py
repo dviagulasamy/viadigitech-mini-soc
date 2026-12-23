@@ -93,12 +93,13 @@ def main():
 
     try:
         r = requests.post(OLLAMA_URL, json={
-            "model": "qwen2.5:3b",
+            "model": "qwen3.5:2b",
             "prompt": prompt,
             "stream": False,
+            "think": False,
             "format": "json",
             "options": {"num_predict": 400, "temperature": 0.4}
-        }, timeout=120)
+        }, timeout=300)
 
         if r.status_code == 200:
             raw = r.json().get("response", "").strip()

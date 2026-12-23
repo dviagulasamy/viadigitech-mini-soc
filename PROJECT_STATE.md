@@ -1,7 +1,7 @@
 
 # Project State — ViaDigiTech Mini-SOC SOAR — V11.0
 
-> Dernière mise à jour : 10 juin 2026
+> Dernière mise à jour : 23 décembre 2026 (modèle IA)
 
 ---
 
@@ -23,7 +23,7 @@ Le SOC est entièrement opérationnel. Cette version introduit la persistance SQ
 | Reverse Proxy | Nginx Proxy Manager (Docker) |
 | IP Banning | Fail2Ban (bantime progressif) |
 | Threat Intel | AbuseIPDB API + Feodo Tracker + AlienVault OTX |
-| AI SOC | Ollama — qwen2.5:3b |
+| AI SOC | Ollama — qwen3.5:2b |
 | Dashboard | Python → HTML statique → NPM proxy |
 | API Actions | Flask port 8022 |
 | Alertes | Telegram Bot API |
@@ -41,7 +41,7 @@ auth.log → parse SSH fails → AbuseIPDB score
   ↓ Scoring composite (AbuseIPDB + TI + récidive + pays + heure)
     composite ≥ 80  → BAN_AUTO  (Fail2Ban + Telegram 🚨)
     composite 70-79 → BAN_TEMP  (Fail2Ban + Telegram ⚠️)
-    composite 40-69 → Ollama qwen2.5:3b → BAN_OLLAMA ou SURVEILLE
+    composite 40-69 → Ollama qwen3.5:2b → BAN_OLLAMA ou SURVEILLE
     composite < 40  → SURVEILLE
   ↓ F15 Score history : score enregistré dans SQLite + threat_patterns.json
   ↓ check_subnet_auto_ban() — BAN_SUBNET24 si ≥ 3 IPs /24 en 1h
