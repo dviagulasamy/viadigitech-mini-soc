@@ -176,10 +176,13 @@ def _explain(d):
     else:
         text = f"Score {d['score']}. " + d["reason"].split(" | ")[0]
     ai = re.search(r"Ollama: (.+?)(?: \(urgence|$)", d["reason"])
+    rule = re.search(r"Règle: (.+)$", d["reason"])
+    if rule:
+        return text + f" Règle : {rule.group(1).strip()}."
     return text + (f" Avis de l'IA locale : {ai.group(1).strip().rstrip('.')}." if ai else "")
 
 
-VERDICT = {"BAN_AUTO": "Bannie automatiquement", "BAN_OLLAMA": "Bannie sur avis de l'IA", "BAN_TEMP": "Bannie temporairement",
+VERDICT = {"BAN_AUTO": "Bannie automatiquement", "BAN_AUTO_REGLE": "Bannie par la règle fixe", "BAN_OLLAMA": "Bannie sur avis de l'IA", "BAN_TEMP": "Bannie temporairement",
            "HONEYPOT_HIT": "Prise au honeypot", "LOW_SLOW": "Attaque lente repérée", "UNBAN": "Débannie",
            "OLLAMA_SURVEILLE": "Mise sous surveillance", "SURVEILLE": "Mise sous surveillance"}
 

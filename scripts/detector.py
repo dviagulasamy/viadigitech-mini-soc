@@ -298,7 +298,7 @@ def update_threat_patterns(ip, action, score):
     # Entrée par IP
     if ip not in patterns:
         patterns[ip] = {"first_seen": datetime.now().isoformat()[:10], "bans": 0, "score_max": 0, "actions": []}
-    if action in ("BAN_AUTO", "BAN_OLLAMA"):
+    if action in ("BAN_AUTO", "BAN_OLLAMA", "BAN_AUTO_REGLE"):
         patterns[ip]["bans"] += 1
     patterns[ip]["score_max"] = max(patterns[ip].get("score_max", 0), score)
     patterns[ip]["actions"].append({"ts": datetime.now().isoformat()[:16], "action": action})
@@ -315,7 +315,7 @@ def update_threat_patterns(ip, action, score):
     # Entrée par /24
     if subnet not in patterns:
         patterns[subnet] = {"first_seen": datetime.now().isoformat()[:10], "bans": 0, "ips": []}
-    if action in ("BAN_AUTO", "BAN_OLLAMA", "BAN_TEMP", "BAN_GEO"):
+    if action in ("BAN_AUTO", "BAN_OLLAMA", "BAN_AUTO_REGLE", "BAN_TEMP", "BAN_GEO"):
         patterns[subnet]["bans"] += 1
     if ip not in patterns[subnet]["ips"]:
         patterns[subnet]["ips"].append(ip)
@@ -330,62 +330,23 @@ def update_threat_patterns(ip, action, score):
     except Exception as e:
         print(f"[Patterns] Erreur écriture: {e}")
 
-# Schéma imposé au modèle : seules ces valeurs sont comprises par enrich_and_act
-DECISION_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "action":  {"type": "string", "enum": ["BAN", "SURVEILLE", "IGNORE"]},
-        "raison":  {"type": "string"},
-        "urgence": {"type": "string", "enum": ["haute", "moyenne", "faible"]},
-    },
-    "required": ["action", "raison", "urgence"],
-}
+GREY_ZONE_MIN_ATTEMPTS = 3   # échecs SSH en 15 min à partir desquels on bannit en zone grise
 
-def ollama_decide(ip, attempts, info):
+def grey_zone_decision(ip, attempts, ti_result):
     """
-    Interroge qwen3.5:2b pour une décision sur une IP en zone grise (score 40-79%).
-    Retourne {"action": "BAN"|"SURVEILLE"|"IGNORE", "raison": "...", "urgence": "..."}
+    Règle fixe pour la zone grise (composite 40-69). Retourne (bannir, raison).
+    Bannit si : assez de tentatives, IP déjà bannie, ou IP présente dans un feed de menaces.
     """
-    patterns = load_threat_patterns()
-    subnet = ".".join(ip.split(".")[:3]) + ".0/24"
-    ip_history = patterns.get(ip, {})
-    subnet_history = patterns.get(subnet, {})
-    history_ctx = ""
-    if ip_history.get("bans", 0) > 0:
-        history_ctx += f"\nHISTORIQUE IP: {ip_history['bans']} bans depuis {ip_history.get('first_seen','?')}."
-    if subnet_history.get("bans", 0) > 1:
-        history_ctx += f"\nHISTORIQUE /24: {subnet_history['bans']} bans sur ce sous-réseau."
-
-    prompt = (
-        f"Tu es un analyste SOC. Réponds UNIQUEMENT en JSON valide, sans texte autour.\n"
-        f"Contexte:\n"
-        f"- IP: {ip}\n"
-        f"- Tentatives SSH en 15min: {attempts}\n"
-        f"- Score AbuseIPDB: {info['score']}%\n"
-        f"- Pays: {info['country']}, FAI: {info['isp']}\n"
-        f"- Nœud TOR: {info['isTor']}\n"
-        f"- Signalements totaux: {info['reports']}{history_ctx}\n"
-        f"Format: {{\"action\": \"BAN\" ou \"SURVEILLE\" ou \"IGNORE\", "
-        f"\"raison\": \"une phrase en français\", \"urgence\": \"haute\" ou \"moyenne\" ou \"faible\"}}"
-    )
-    try:
-        r = requests.post(
-            "http://localhost:11434/api/generate",
-            json={"model": "qwen3.5:2b", "prompt": prompt, "stream": False, "think": False,
-                  "format": DECISION_SCHEMA, "options": {"temperature": 0, "num_predict": 120}},
-            timeout=90
-        )
-        response = r.json().get("response", "").strip()
-        # Extraire le JSON même si du texte parasite l'entoure
-        start, end = response.find("{"), response.rfind("}") + 1
-        if start >= 0 and end > start:
-            decision = json.loads(response[start:end])
-            if decision.get("action") in ("BAN", "SURVEILLE", "IGNORE"):
-                return decision
-            print(f"[Ollama] Action inattendue pour {ip} : {decision.get('action')!r}")
-    except Exception as e:
-        print(f"[Ollama] Erreur pour {ip}: {e}")
-    return {"action": "SURVEILLE", "raison": "Décision Ollama indisponible", "urgence": "faible"}
+    if attempts >= GREY_ZONE_MIN_ATTEMPTS:
+        return True, f"{attempts} tentatives en 15 min"
+    history = load_threat_patterns().get(ip, {})
+    if history.get("bans", 0) > 0 or any(
+        a.get("action", "").startswith("BAN_") for a in history.get("actions", [])
+    ):
+        return True, "IP déjà bannie auparavant"
+    if ti_result.get("matched"):
+        return True, "IP présente dans une liste de menaces"
+    return False, f"moins de {GREY_ZONE_MIN_ATTEMPTS} tentatives, jamais bannie, absente des listes de menaces"
 
 # ─────────────────────────────────────────
 # F8 — SCORING ADAPTATIF MULTI-FACTEURS
@@ -573,32 +534,21 @@ def enrich_and_act(top_ips):
                 )
 
         elif composite >= 40:
-            # Tier 3 : Zone grise → Ollama
-            if is_report_running():
-                print(f"[Ollama] Zone grise {ip} — report.py actif, décision différée")
-                decision = {"action": "SURVEILLE", "raison": "Décision différée (report.py actif)", "urgence": "faible"}
+            # Tier 3 : zone grise → règle fixe
+            ban, rule_reason = grey_zone_decision(ip, attempts, ti_result)
+            reason_full = f"{reason} | Règle: {rule_reason}"
+            if not ban:
+                action = "SURVEILLE"
+            elif AUTO_BAN_MODE == "auto":
+                action = "BAN_AUTO_REGLE" if ban_ip_fail2ban(ip) else "BAN_ECHEC"
             else:
-                print(f"[Ollama] Zone grise {ip} (composite {composite}%) — consultation qwen3.5:2b...")
-                decision = ollama_decide(ip, attempts, info)
-            ollama_action  = decision.get("action", "SURVEILLE")
-            ollama_raison  = decision.get("raison", "")
-            ollama_urgence = decision.get("urgence", "faible")
-            reason_full    = f"{reason} | Ollama: {ollama_raison} (urgence: {ollama_urgence})"
-
-            if ollama_action == "BAN" and AUTO_BAN_MODE == "auto":
-                success = ban_ip_fail2ban(ip)
-                action  = "BAN_OLLAMA" if success else "BAN_ECHEC"
-            else:
-                action = f"OLLAMA_{ollama_action}"
+                action = "DRYRUN_BAN_REGLE"
 
             write_audit(ip, action, composite, reason_full, score_breakdown=score_breakdown)
-            if action == "BAN_OLLAMA":
-                update_threat_patterns(ip, "BAN_OLLAMA", composite)
-            actions.append({
-                "ip": ip, "action": action, "score": composite,
-                "info": info, "reason": reason_full, "ollama": decision
-            })
-            print(f"[Ollama] {ip} → {action} ({ollama_raison})")
+            if action == "BAN_AUTO_REGLE":
+                update_threat_patterns(ip, action, composite)
+            actions.append({"ip": ip, "action": action, "score": composite, "info": info, "reason": reason_full})
+            print(f"[Regle] {ip} (composite {composite}%) → {action} ({rule_reason})")
 
         else:
             # Tier 4 : surveillance passive
@@ -1029,7 +979,7 @@ def send_alert(alertes, sys_metrics, ssh_fails, top_ips, new_bans, actions=None,
         action_rows = ""
         for a in actions:
             info = a.get("info", {})
-            if a["action"] == "BAN_AUTO":
+            if a["action"] in ("BAN_AUTO", "BAN_AUTO_REGLE"):
                 badge = "<span style='background:#b42318;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px'>BAN AUTO</span>"
             elif a["action"] == "DRYRUN_BAN":
                 badge = "<span style='background:#854d0e;color:#fff;padding:2px 8px;border-radius:4px;font-size:11px'>DRY-RUN</span>"

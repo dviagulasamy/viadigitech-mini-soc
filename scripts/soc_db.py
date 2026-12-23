@@ -323,7 +323,7 @@ def db_get_stats(hours=24):
 # THREAT PATTERNS
 # ─────────────────────────────────────────
 
-_BAN_ACTIONS = {"BAN_AUTO", "BAN_OLLAMA", "BAN_TEMP", "BAN_GEO"}
+_BAN_ACTIONS = {"BAN_AUTO", "BAN_OLLAMA", "BAN_AUTO_REGLE", "BAN_TEMP", "BAN_GEO"}
 
 
 def db_update_threat_pattern(ip, action, score):

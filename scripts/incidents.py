@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 _SEVERITY_BY_ACTION = {
     "BAN_AUTO": "CRITIQUE",
     "BAN_OLLAMA": "CRITIQUE",
+    "BAN_AUTO_REGLE": "CRITIQUE",
     "BAN_GEO": "CRITIQUE",
     "BAN_SUBNET24": "CRITIQUE",
     "BAN_ECHEC": "CRITIQUE",

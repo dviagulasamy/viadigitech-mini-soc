@@ -41,7 +41,7 @@ auth.log → parse SSH fails → AbuseIPDB score
   ↓ Scoring composite (AbuseIPDB + TI + récidive + pays + heure)
     composite ≥ 80  → BAN_AUTO  (Fail2Ban + Telegram 🚨)
     composite 70-79 → BAN_TEMP  (Fail2Ban + Telegram ⚠️)
-    composite 40-69 → Ollama qwen3.5:2b → BAN_OLLAMA ou SURVEILLE
+    composite 40-69 → règle fixe → BAN_AUTO_REGLE ou SURVEILLE
     composite < 40  → SURVEILLE
   ↓ F15 Score history : score enregistré dans SQLite + threat_patterns.json
   ↓ check_subnet_auto_ban() — BAN_SUBNET24 si ≥ 3 IPs /24 en 1h

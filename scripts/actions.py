@@ -729,7 +729,7 @@ def block_asn():
 def group_notifications(rows):
     """Aggregate repeated audit events by action and source IP."""
     grouped = {}
-    critical_actions = {"BAN_AUTO", "BAN_OLLAMA", "BAN_GEO", "BAN_SUBNET24", "BAN_ECHEC", "HONEYPOT"}
+    critical_actions = {"BAN_AUTO", "BAN_AUTO_REGLE", "BAN_OLLAMA", "BAN_GEO", "BAN_SUBNET24", "BAN_ECHEC", "HONEYPOT"}
     warning_actions = {"BAN_TEMP", "DRYRUN_BAN", "DRYRUN_BAN_TEMP", "LOW_SLOW"}
     for row in rows:
         action = str(row.get("action", "EVENT"))

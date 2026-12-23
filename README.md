@@ -16,7 +16,8 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 ### Détection & réponse
 - **Geo-blocking** (F14) : blocage immédiat (BAN_GEO) par code pays ISO — configurable depuis le dashboard
 - **Scoring composite multi-facteurs** (F8) : AbuseIPDB (base) + TI feeds (+25) + récidive (+4/10/15) + pays à risque (+4/8) + heure nocturne/WE (+5)
-- **Réponse graduée** (F9) : composite ≥ 80 → BAN_AUTO, 70-79 → BAN_TEMP, 40-69 → Ollama, <40 → SURVEILLE
+- **Réponse graduée** (F9) : composite ≥ 80 → BAN_AUTO, 70-79 → BAN_TEMP, 40-69 → règle fixe, <40 → SURVEILLE
+- **Règle fixe (40-69)** : BAN_AUTO_REGLE si ≥ 3 tentatives en 15 min, IP déjà bannie ou présente dans un feed TI ; sinon SURVEILLE
 - **Alerte seuil composite** (F18) : notification Telegram si le score moyen 24h dépasse un seuil configurable
 - **Threat Intelligence** (F7) : Feodo Tracker (botnets C2) + AlienVault OTX (optionnel), cache 1h
 - **Honeypot SSH** (F3) : port 2222 — ban immédiat + alerte Telegram 🍯 (1 max par heure), ignore les IP de confiance de Fail2Ban
@@ -26,8 +27,8 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 - **Ban /24 automatique** : ≥ 3 IPs distinctes d'un bloc /24 en 1h → BAN_SUBNET24
 
 ### Intelligence artificielle
-- **Ollama qwen3.5:2b** : décisions zone grise (40-69) au format JSON imposé, analyse urgente en mode IR, questions depuis l'accueil
-- **Limite connue** : sur un petit modèle local, la zone grise aboutit presque toujours à un ban ; relire ces décisions
+- **Ollama qwen3.5:2b** : analyses des alertes et des rapports, analyse urgente en mode IR, questions depuis l'accueil
+- **L'IA ne décide d'aucun ban** : un petit modèle local bannissait presque tout, une règle fixe l'a remplacé
 - **IA prédictive** (F6) : chaque lundi, analyse patterns de la semaine → tendances, vecteurs émergents, 3 recommandations
 - **Rapport hebdomadaire** (F5) : bilan 7j vs semaine précédente, top IPs géolocalisées, analyse IA
 
@@ -189,7 +190,7 @@ sudo systemctl enable --now soc-actions soc-honeypot
 | **Post-Sprint** | Notification bell, digest email configurable, filtres mail par type |
 | **V10.2** | Redirect graph.viadigitech.com, topbar mobile responsive, fix DOM workbench |
 | **V11.0** | Geo-blocking F14, score history F15, digest Telegram F16, SQLite F17, alertes seuil F18, écran IA F19, SSE mobile F20 |
-| **Décembre 2026** | Incidents, nouvel accueil, écran Santé, thèmes revus, qwen3.5:2b, moins de fausses alertes, secrets hors crontab |
+| **Décembre 2026** | Incidents, nouvel accueil, écran Santé, thèmes revus, qwen3.5:2b, moins de fausses alertes, secrets hors crontab, règle fixe pour la zone grise |
 
 ---
 

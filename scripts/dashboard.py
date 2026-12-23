@@ -891,7 +891,7 @@ def build_html():
 
     # ── Timeline HTML ──
     # ── Timeline verticale — marqueurs colorés avec ligne connectrice ──
-    CRITICAL_TYPES = {"BAN_AUTO", "BAN_OLLAMA", "BAN_SUBNET24", "HONEYPOT_HIT"}
+    CRITICAL_TYPES = {"BAN_AUTO", "BAN_AUTO_REGLE", "BAN_OLLAMA", "BAN_SUBNET24", "HONEYPOT_HIT"}
     timeline_items = []
     prev_day = None
     for ev in timeline:
@@ -2218,7 +2218,7 @@ let _notifRefreshTimer=null;
 function _notifClass(action){{
   if(!action)return'surveille';
   const a=action.toUpperCase();
-  if(a==='BAN_AUTO'||a==='BAN_OLLAMA')return'ban-auto';
+  if(a==='BAN_AUTO'||a==='BAN_AUTO_REGLE'||a==='BAN_OLLAMA')return'ban-auto';
   if(a==='BAN_TEMP'||a==='DRYRUN_BAN')return'ban-temp';
   if(a==='HONEYPOT')return'honeypot';
   if(a==='LOW_SLOW'||a==='LOW&SLOW')return'low-slow';
