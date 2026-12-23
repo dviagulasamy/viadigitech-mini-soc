@@ -1229,7 +1229,7 @@ def check_subnet_auto_ban():
                 if "BAN_AUTO" not in parts[2] and "BAN_OLLAMA" not in parts[2]:
                     continue
                 try:
-                    ts = datetime.strptime(parts[0][:19], "%Y-%m-%d %H:%M:%S")
+                    ts = datetime.fromisoformat(parts[0][:19])
                     if ts < since:
                         continue
                 except Exception:
