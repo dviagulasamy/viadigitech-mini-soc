@@ -211,6 +211,10 @@ button.mk{cursor:pointer}
 """ % (_vars(DARK), _vars(LIGHT))
 
 
+from dashboard_decisions import CSS as _DECISIONS_CSS
+CSS += _DECISIONS_CSS
+
+
 # Pictogrammes en tête de titre ou de bouton ; ceux des tableaux (suivis d'une balise) sont lus par le JavaScript
 _LEAD_ICON = re.compile(r">(\s*)(?:[\u2190-\u21ff\u2300-\u27bf\u2b00-\u2bff\U0001f300-\U0001faff]\ufe0f?)+\s+(?=[A-ZÀ-Ý])")
 

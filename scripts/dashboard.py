@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from dashboard_ops import build_ops_screen
     from dashboard_home import build_home, HOME_JS
+    from dashboard_decisions import build_decisions, build_reports, JS as DECISIONS_JS
     from dashboard_theme import retheme
 except Exception as _e:
     print(f"[Dashboard] Écran Santé indisponible : {_e}")
@@ -616,6 +617,15 @@ def build_html():
         ops_html = ""
     if not ops_html:
         ops_html = '<div class="screen" id="screen-ops"><div class="card">Écran Santé indisponible, voir dashboard.log</div></div>'
+
+    def _screen(build, name):
+        try:
+            return build()
+        except Exception as _e:
+            print(f"[Dashboard] Écran {name} en erreur : {_e}")
+            return f'<div class="screen" id="screen-{name}"><div class="card">Écran indisponible, voir dashboard.log</div></div>'
+    decisions_html = _screen(build_decisions, "decisions")
+    reports_html = _screen(build_reports, "rapports")
 
     home_html = build_home({
         "now": now, "metrics": metrics, "can_act": bool(ACTIONS_KEY),
@@ -1797,10 +1807,12 @@ body.ir-active .topbar{{margin-top:28px}}
   <div class="nav-drawer-item active" onclick="showScreen('overview');closeDrawer()"    id="dnav-overview">Accueil</div>
   <div class="nav-drawer-item"        onclick="showScreen('ia');closeDrawer()"          id="dnav-ia">Analyses IA</div>
   <div class="nav-drawer-item"        onclick="showScreen('security');closeDrawer()"    id="dnav-security">Sécurité</div>
+  <div class="nav-drawer-item"        onclick="showScreen('decisions');closeDrawer()"   id="dnav-decisions">Décisions</div>
   <div class="nav-drawer-item"        onclick="showScreen('performance');closeDrawer()" id="dnav-performance">Performance</div>
   <div class="nav-drawer-item"        onclick="showScreen('timeline');closeDrawer()"    id="dnav-timeline">Chronologie</div>
   <div class="nav-drawer-item"        onclick="showScreen('infra');closeDrawer()"       id="dnav-infra">Infrastructure</div>
   <div class="nav-drawer-item"        onclick="showScreen('ops');closeDrawer()"         id="dnav-ops">Santé</div>
+  <div class="nav-drawer-item"        onclick="showScreen('rapports');closeDrawer()"    id="dnav-rapports">Rapports</div>
   <div style="padding:16px 20px;border-top:1px solid #1e2942;margin-top:auto">
     <div style="font-size:11px;color:#334155;margin-bottom:8px">{hostname} · {now.strftime('%d/%m %H:%M')}</div>
     <div class="threat-badge" style="display:inline-block;background:{threat_bg};color:{threat_color};border-color:{threat_color}">{threat}/100 — {threat_label}</div>
@@ -1812,10 +1824,12 @@ body.ir-active .topbar{{margin-top:28px}}
   <div class="side-brand">ViaDigiTech SOC<small id="topbar-hostname">{hostname}</small></div>
   <button class="nav-item active" onclick="showScreen('overview')" id="nav-overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10H3z"/></svg>Accueil</button>
   <button class="nav-item" onclick="showScreen('security')" id="nav-security"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Sécurité</button>
+  <button class="nav-item" onclick="showScreen('decisions')" id="nav-decisions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7M18 4v4M16 6h4"/></svg>Décisions</button>
   <button class="nav-item" onclick="showScreen('timeline')" id="nav-timeline"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Chronologie</button>
   <button class="nav-item" onclick="showScreen('performance')" id="nav-performance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>Performance</button>
   <button class="nav-item" onclick="showScreen('infra')" id="nav-infra"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Infrastructure</button>
   <button class="nav-item" onclick="showScreen('ops')" id="nav-ops"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg>Santé</button>
+  <button class="nav-item" onclick="showScreen('rapports')" id="nav-rapports"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM9 12h7M9 16h7"/></svg>Rapports</button>
   <button class="nav-item" onclick="showScreen('ia')" id="nav-ia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Analyses IA</button>
   <button class="nav-item" onclick="showScreen('workbench')" id="nav-workbench" style="display:none"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/></svg>Enquête IP</button>
   <div class="side-foot"><b>Menace {threat_label.lower()}, {threat}/100</b>{health_badge_html or "Contrôle de santé absent"}
@@ -1872,6 +1886,8 @@ body.ir-active .topbar{{margin-top:28px}}
 
 <!-- ═══════════ ÉCRAN 1 : ACCUEIL (dashboard_home.py) ═══════════ -->
 {home_html}
+{decisions_html}
+{reports_html}
 
 <!-- ═══════════ ÉCRAN IA : INTELLIGENCE ARTIFICIELLE ═══════════ -->
 <div class="screen" id="screen-ia">
@@ -2037,13 +2053,13 @@ body.ir-active .topbar{{margin-top:28px}}
     <div id="wb-actions" style="display:flex;gap:8px;margin-left:auto"></div>
   </div>
   <div class="grid g3" style="margin-bottom:14px">
-    <div class="card"><h2>Score AbuseIPDB</h2><div id="wb-score" class="stat-big">—</div></div>
+    <div class="card"><h2>Dernier score</h2><div id="wb-score" class="stat-big">—</div></div>
     <div class="card"><h2>Tentatives 24h</h2><div id="wb-attempts" class="stat-big" style="color:#f59e0b">—</div></div>
     <div class="card"><h2>Statut</h2><div id="wb-status" class="stat-big">—</div></div>
   </div>
   <div class="grid g2" style="margin-bottom:14px">
     <div class="card">
-      <h2>Géolocalisation</h2>
+      <h2>Origine et réseau</h2>
       <div id="wb-geo" style="font-size:13px;color:#94a3b8;line-height:2"></div>
     </div>
     <div class="card">
@@ -2053,7 +2069,7 @@ body.ir-active .topbar{{margin-top:28px}}
   </div>
   <!-- F15 — Évolution du score composite -->
   <div class="card" style="margin-bottom:14px">
-    <h2>Évolution du score composite (F15)</h2>
+    <h2>Évolution du score</h2>
     <div id="wb-score-chart" style="height:180px;width:100%"></div>
     <div id="wb-score-empty" style="display:none;color:#475569;font-size:12px;text-align:center;padding:40px 0">Aucun historique de score pour cette IP</div>
   </div>
@@ -2743,6 +2759,7 @@ function animateGauge(){{
 }}
 
 {HOME_JS}
+{DECISIONS_JS}
 // ── Navigation ──
 function showScreen(id){{
   document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));
@@ -3086,10 +3103,12 @@ function exportTable(tableId,name){{
 const _cmdk_nav=[
   {{id:'overview',icon:'🏠',label:'Accueil',hint:'Écran principal'}},
   {{id:'security',icon:'🔒',label:'Sécurité',hint:'IPs, carte, audit'}},
+  {{id:'decisions',icon:'⚖️',label:'Décisions',hint:'Bans, réseaux, pays, essai de la règle'}},
   {{id:'performance',icon:'📈',label:'Performance',hint:'CPU, RAM, heatmap'}},
   {{id:'timeline',icon:'🕒',label:'Timeline',hint:'Événements 24h'}},
   {{id:'infra',icon:'🖥️',label:'Infrastructure',hint:'Services, Docker'}},
   {{id:'ops',icon:'🩺',label:'Santé',hint:'Alertes, ports, certificats, disque'}},
+  {{id:'rapports',icon:'📄',label:'Rapports',hint:'Archives des mails'}},
 ];
 let _cmdk_sel=0;
 function openCmdK(){{
@@ -3137,6 +3156,8 @@ document.addEventListener('keydown',function(e){{
   else if(e.key==='4')showScreen('timeline');
   else if(e.key==='5')showScreen('infra');
   else if(e.key==='6')showScreen('ops');
+  else if(e.key==='7')showScreen('decisions');
+  else if(e.key==='8')showScreen('rapports');
   else if(e.key==='b'||e.key==='B'){{e.preventDefault();const ip=prompt('Bannir IP:');if(ip)banIP(ip);}}
   else if(e.key==='?')openCmdK();
 }});

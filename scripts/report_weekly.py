@@ -1,305 +1,77 @@
 #!/usr/bin/env python3
 """
 ViaDigiTech SOC — Rapport hebdomadaire (vendredi 08h00 via cron)
-Top attaquants, tendances 7j vs semaine précédente, MTTD, analyse IA.
+7 derniers jours complets, comparés aux 7 jours précédents.
 """
+import fcntl
 import os
-import csv
-import json
-import smtplib
-import requests
-import subprocess
 from datetime import datetime, timedelta
-from collections import Counter, defaultdict
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 
-MAIL_FROM   = os.environ.get("SOC_MAIL_FROM", "secops@yourdomain.com")
-MAIL_TO     = os.environ.get("SOC_MAIL_TO",   "admin@yourdomain.com").split(",")
-AUDIT_LOG   = "/home/ubuntu/secops/audit_actions.csv"
-OLLAMA_URL  = "http://localhost:11434/api/generate"
-DASHBOARD_URL = "http://graph.viadigitech.com/soc/"
-LOCK_FILE   = "/tmp/report_weekly.lock"
+import mail_theme as mt
+import soc_stats as st
+
+MAIL_FROM = os.environ.get("SOC_MAIL_FROM", "secops@yourdomain.com")
+MAIL_TO   = os.environ.get("SOC_MAIL_TO", "admin@yourdomain.com").split(",")
+LOCK_FILE = "/tmp/report_weekly.lock"
 
 
-# ─────────────────────────────────────────
-# Lecture audit CSV
-# ─────────────────────────────────────────
-
-def read_audit(since: datetime, until: datetime):
-    rows = []
-    if not os.path.exists(AUDIT_LOG):
-        return rows
-    with open(AUDIT_LOG) as f:
-        reader = csv.reader(f)
-        for row in reader:
-            if len(row) < 4 or row[0] == "timestamp":
-                continue
-            try:
-                ts = datetime.fromisoformat(row[0][:19])
-                if since <= ts < until:
-                    rows.append(row)
-            except Exception:
-                pass
-    return rows
+def versus(now, before, label="la semaine précédente", than="que la semaine précédente"):
+    """« 12 % de plus que la semaine précédente »"""
+    if not before:
+        return f"aucun point de comparaison avec {label}"
+    pct = round((now - before) / before * 100)
+    if abs(pct) < 5:
+        return f"stable par rapport à {label}"
+    return f"{abs(pct)}\u00a0% de {'plus' if pct > 0 else 'moins'} {than}"
 
 
-def week_stats(rows):
-    """Agrège les stats clés depuis les lignes d'audit."""
-    bans, temp_bans, watches, subnets = 0, 0, 0, 0
-    ips_banned = Counter()
-    by_day     = defaultdict(int)
-
-    for row in rows:
-        ts, ip, action = row[0][:10], row[1].strip(), row[2].strip()
-        if "BAN_AUTO" in action or "BAN_OLLAMA" in action:
-            bans += 1
-            ips_banned[ip] += 1
-        elif "BAN_TEMP" in action:
-            temp_bans += 1
-            ips_banned[ip] += 1
-        elif "BAN_SUBNET" in action:
-            subnets += 1
-        elif "SURVEILLE" in action or "OLLAMA_" in action or "WATCH" in action:
-            watches += 1
-        by_day[ts] += 1
-
-    return {
-        "bans": bans, "temp_bans": temp_bans,
-        "watches": watches, "subnets": subnets,
-        "top_ips": ips_banned.most_common(10),
-        "by_day": dict(sorted(by_day.items())),
-    }
+def tables(cur):
+    """Réseaux et pays les plus actifs, communs aux rapports hebdomadaire et mensuel."""
+    nets = [[net, st.pays(cc), isp or "Inconnu", ips] for net, ips, _, isp, cc in cur["nets"][:6] if ips > 1]
+    total = max(cur["bans"], 1)
+    lands = [[st.pays(cc), n, f"{n / total * 100:.0f}\u00a0%"] for cc, n in cur["countries"].most_common(6)]
+    top = [[mt.ip_link(ip), st.pays(cur["info"][ip][0]), cur["info"][ip][1] or "Inconnu", n] for ip, n in cur["top"].most_common(6) if n > 1]
+    return [
+        ("Réseaux les plus actifs", "table", ["Réseau", "Pays", "Opérateur", ">Adresses"], nets) if nets else None,
+        ("Adresses revenues plusieurs fois", "table", ["Adresse", "Pays", "Opérateur", ">Bans"], top) if top else None,
+        ("Pays d'origine", "table", ["Pays", ">Bans", ">Part"], lands) if lands else None,
+    ]
 
 
-def geo_country(ip):
-    try:
-        r = requests.get(f"http://ip-api.com/json/{ip}?fields=countryCode,country",
-                         timeout=3)
-        if r.status_code == 200:
-            d = r.json()
-            return d.get("countryCode", ""), d.get("country", "")
-    except Exception:
-        pass
-    return "", ""
-
-
-# ─────────────────────────────────────────
-# Analyse IA hebdomadaire
-# ─────────────────────────────────────────
-
-def ollama_weekly_analysis(stats_this, stats_prev):
-    delta_bans = stats_this["bans"] - stats_prev["bans"]
-    trend = f"+{delta_bans}" if delta_bans >= 0 else str(delta_bans)
-    top3 = ", ".join(f"{ip} ({n} bans)" for ip, n in stats_this["top_ips"][:3])
-
-    prompt = (
-        f"Tu es un analyste SOC. Analyse cette semaine en cybersécurité (SSH/brute-force):\n"
-        f"- Bans auto: {stats_this['bans']} ({trend} vs semaine précédente)\n"
-        f"- Bans temporaires: {stats_this['temp_bans']}\n"
-        f"- IPs surveillées: {stats_this['watches']}\n"
-        f"- Blocs /24 bannis: {stats_this['subnets']}\n"
-        f"- Top 3 attaquants: {top3}\n\n"
-        f"En 3-4 phrases: résume la semaine, identifie les tendances et donne 2 recommandations concrètes. "
-        f"Réponds en français, sois concis et direct."
-    )
-    try:
-        r = requests.post(OLLAMA_URL, json={
-            "model": "qwen3.5:2b",
-            "prompt": prompt,
-            "stream": False, "think": False,
-            "options": {"num_predict": 300, "temperature": 0.3}
-        }, timeout=300)
-        if r.status_code == 200:
-            return r.json().get("response", "").strip()
-    except Exception as e:
-        print(f"[Weekly] Ollama error: {e}")
-    return "Analyse IA non disponible cette semaine."
-
-
-# ─────────────────────────────────────────
-# Génération HTML
-# ─────────────────────────────────────────
-
-BAR = "█"
-
-def sparkbar(value, max_val, width=14):
-    if max_val == 0:
-        return "░" * width
-    filled = max(1, int(value / max_val * width)) if value > 0 else 0
-    return BAR * filled + "░" * (width - filled)
-
-
-def build_html(stats_this, stats_prev, ai_analysis, week_label):
-    delta      = stats_this["bans"] - stats_prev["bans"]
-    trend_icon = "📈" if delta > 0 else ("📉" if delta < 0 else "➡️")
-    trend_txt  = f"{trend_icon} {'+' if delta >= 0 else ''}{delta} vs semaine précédente"
-
-    max_day = max(stats_this["by_day"].values(), default=1)
-    days_rows = ""
-    for day, count in sorted(stats_this["by_day"].items())[-7:]:
-        bar = sparkbar(count, max_day)
-        days_rows += (
-            f"<tr><td style='color:#475569;font-size:12px;white-space:nowrap;"
-            f"padding:4px 8px'>{day}</td>"
-            f"<td style='font-family:monospace;font-size:11px;color:#4338ca;"
-            f"padding:4px 8px'>{bar}</td>"
-            f"<td style='text-align:right;font-weight:700;color:#b42318;"
-            f"padding:4px 8px'>{count}</td></tr>"
-        )
-
-    top_rows = ""
-    for rank, (ip, bans) in enumerate(stats_this["top_ips"][:8], 1):
-        cc, country = geo_country(ip)
-        top_rows += (
-            f"<tr style='border-bottom:1px solid #e2e8f0'>"
-            f"<td style='color:#475569;font-size:12px;padding:6px 8px'>{rank}</td>"
-            f"<td style='font-family:monospace;font-size:12px;padding:6px 8px;"
-            f"color:#4338ca'>{ip}</td>"
-            f"<td style='font-size:12px;padding:6px 8px;color:#475569'>{cc} {country}</td>"
-            f"<td style='text-align:right;font-weight:700;color:#b42318;"
-            f"padding:6px 8px'>{bans}</td></tr>"
-        )
-
-    return f"""<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><style>
-body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f1f5f9;color:#172033;margin:0;padding:0}}
-.wrap{{max-width:680px;margin:0 auto;padding:24px 16px}}
-.header{{background:#eaf0f6;border:1px solid #cbd5e1;border-radius:12px;padding:28px;text-align:center;margin-bottom:20px}}
-.title{{font-size:28px;font-weight:800;color:#172033}}
-.sub{{font-size:13px;color:#475569;margin-top:4px}}
-.week{{font-size:14px;font-weight:700;color:#4338ca;margin-top:8px}}
-.card{{background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:20px;margin-bottom:14px}}
-.card-title{{font-size:12px;font-weight:700;color:#334155;letter-spacing:.5px;text-transform:uppercase;margin-bottom:14px}}
-.stat-row{{display:flex;gap:12px;flex-wrap:wrap}}
-.stat-box{{flex:1;min-width:120px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:14px;text-align:center}}
-.stat-num{{font-size:32px;font-weight:800}}
-.stat-lbl{{font-size:11px;color:#334155;margin-top:4px}}
-.trend{{font-size:12px;color:#475569;text-align:center;padding:8px 0}}
-table{{width:100%;border-collapse:collapse}}
-th{{font-size:11px;color:#334155;text-transform:uppercase;letter-spacing:.5px;text-align:left;padding:8px;border-bottom:1px solid #cbd5e1}}
-.ai-box{{background:#eff6ff;border:1px solid #c7d2fe;border-left:3px solid #4338ca;border-radius:6px;padding:20px;font-size:13px;line-height:1.7;color:#172033;white-space:pre-wrap}}
-.btn{{display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:700;font-size:14px;margin-top:16px}}
-.footer{{text-align:center;color:#475569;font-size:11px;margin-top:24px;padding-top:16px;border-top:1px solid #cbd5e1}}
-</style></head>
-<body><div class="wrap">
-  <div class="header">
-    <div style="font-size:36px;margin-bottom:8px">📊</div>
-    <div class="title">Rapport Hebdomadaire SOC</div>
-    <div class="sub">ViaDigiTech Security Operations Center</div>
-    <div class="week">Semaine du {week_label}</div>
-  </div>
-
-  <div class="card">
-    <div class="card-title">Bilan de la semaine</div>
-    <div class="stat-row">
-      <div class="stat-box">
-        <div class="stat-num" style="color:#b42318">{stats_this['bans']}</div>
-        <div class="stat-lbl">Bans définitifs</div>
-      </div>
-      <div class="stat-box">
-        <div class="stat-num" style="color:#854d0e">{stats_this['temp_bans']}</div>
-        <div class="stat-lbl">Bans temporaires</div>
-      </div>
-      <div class="stat-box">
-        <div class="stat-num" style="color:#5b21b6">{stats_this['watches']}</div>
-        <div class="stat-lbl">IPs surveillées</div>
-      </div>
-      <div class="stat-box">
-        <div class="stat-num" style="color:#9a3412">{stats_this['subnets']}</div>
-        <div class="stat-lbl">Blocs /24 bannis</div>
-      </div>
-    </div>
-    <div class="trend">{trend_txt}</div>
-  </div>
-
-  <div class="card">
-    <div class="card-title">Activité quotidienne (7 derniers jours)</div>
-    <table>
-      <thead><tr><th>Date</th><th>Activité</th><th style="text-align:right">Actions</th></tr></thead>
-      <tbody>{days_rows}</tbody>
-    </table>
-  </div>
-
-  <div class="card">
-    <div class="card-title">Top 8 attaquants de la semaine</div>
-    <table>
-      <thead><tr><th>#</th><th>IP</th><th>Pays</th><th style="text-align:right">Bans</th></tr></thead>
-      <tbody>{top_rows}</tbody>
-    </table>
-  </div>
-
-  <div class="card">
-    <div class="card-title">🤖 Analyse IA hebdomadaire (qwen3.5:2b)</div>
-    <div class="ai-box">{ai_analysis}</div>
-  </div>
-
-  <div style="text-align:center;padding:16px 0">
-    <a href="{DASHBOARD_URL}" class="btn">Ouvrir le Dashboard SOC →</a>
-  </div>
-
-  <div class="footer">
-    ViaDigiTech SOC — Rapport automatique · Généré le {datetime.now().strftime('%d/%m/%Y à %H:%M')}
-  </div>
-</div></body></html>"""
-
-
-# ─────────────────────────────────────────
-# MAIN
-# ─────────────────────────────────────────
-
-def send_mail(html, subject):
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"]    = MAIL_FROM
-    msg["To"]      = ", ".join(MAIL_TO)
-    msg.attach(MIMEText(html, "html", "utf-8"))
-    with smtplib.SMTP("localhost", 25, timeout=30) as s:
-        s.sendmail(MAIL_FROM, MAIL_TO, msg.as_string())
+def build_mail(now=None):
+    now = now or datetime.now()
+    end = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=7)
+    cur, prev = st.summary(st.decisions(start, end)), st.summary(st.decisions(start - timedelta(days=7), start))
+    days = st.day_series(cur["days"], start.date(), 7)
+    peak_day, peak = max(days, key=lambda d: d[1])
+    trend = versus(cur["bans"], prev["bans"])
+    title = f"{st.s(cur['bans'], 'ban')} cette semaine, {trend}" if prev["bans"] else f"{st.s(cur['bans'], 'ban')} cette semaine"
+    lead = f"Du {st.date_fr(start, False)} au {st.date_fr(end - timedelta(days=1))}."
+    sections = [
+        ("La semaine en chiffres", "stats", [(cur["bans"], "bans", f"{prev['bans']} la semaine d'avant"),
+                                             (cur["ips"], "adresses différentes", f"{prev['ips']} la semaine d'avant"),
+                                             (cur["watch"], "mises sous surveillance", ""),
+                                             (peak, "bans au plus fort", f"{st.JOURS[peak_day.weekday()]} {peak_day.day}")]),
+        *tables(cur),
+    ]
+    html, text = mt.build("Rapport hebdomadaire", title, lead, sections, sev="warn" if prev["bans"] and cur["bans"] > prev["bans"] * 1.5 else "ok",
+                          chart=[(f"{st.JOURS[d.weekday()][:3]}. {d.day}", n) for d, n in days], chart_title="Bans par jour",
+                          screen="decisions", why="Envoyé chaque vendredi à 8 h UTC.", now=now)
+    return f"[SOC] Semaine du {st.date_fr(start, False)} : {st.s(cur['bans'], 'ban')}, {trend}".replace("\u00a0", " "), html, text
 
 
 def main():
-    if os.path.exists(LOCK_FILE):
-        age = (datetime.now().timestamp() - os.path.getmtime(LOCK_FILE)) / 60
-        if age < 60:
-            print("Lock actif, abandon.")
-            return
-    open(LOCK_FILE, "w").close()
-
+    lockf = open(LOCK_FILE, "w")
     try:
-        now        = datetime.now()
-        days_since = now.weekday()
-        week_start = (now - timedelta(days=days_since)).replace(
-            hour=0, minute=0, second=0, microsecond=0)
-        week_end   = now
-        prev_start = week_start - timedelta(days=7)
-        prev_end   = week_start
-
-        rows_this  = read_audit(week_start, week_end)
-        rows_prev  = read_audit(prev_start, prev_end)
-        stats_this = week_stats(rows_this)
-        stats_prev = week_stats(rows_prev)
-
-        print(f"[Weekly] Cette semaine: {len(rows_this)} actions | Précédente: {len(rows_prev)}")
-
-        ai_analysis = ollama_weekly_analysis(stats_this, stats_prev)
-        week_label  = f"{week_start.strftime('%d/%m')} – {week_end.strftime('%d/%m/%Y')}"
-        html        = build_html(stats_this, stats_prev, ai_analysis, week_label)
-
-        delta     = stats_this["bans"] - stats_prev["bans"]
-        trend_i   = "📈" if delta > 0 else ("📉" if delta < 0 else "➡️")
-        subject   = (
-            f"{trend_i} SOC Weekly — {stats_this['bans']} bans · "
-            f"{'↑' if delta >= 0 else '↓'}{abs(delta)} vs préc. — {week_label}"
-        )
-        send_mail(html, subject)
-        print(f"[Weekly] Rapport envoyé à {MAIL_TO}")
-    finally:
-        try:
-            os.remove(LOCK_FILE)
-        except Exception:
-            pass
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("Lock actif, abandon.")
+        return
+    subject, html, text = build_mail()
+    mt.send(subject, html, text, MAIL_FROM, MAIL_TO)
+    mt.archive("hebdomadaire", html)
+    print(f"[Weekly] Rapport envoyé à {MAIL_TO}")
 
 
 if __name__ == "__main__":

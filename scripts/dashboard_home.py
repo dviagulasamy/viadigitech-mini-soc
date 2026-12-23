@@ -148,8 +148,11 @@ def todo_list(ctx):
     for label in ctx["services_down"]:
         items.append(("crit", f"{label} ne répond pas", "Ce service participe à la détection ou aux alertes.", "infra"))
     try:
+        # Script corrigé depuis la dernière exécution : on attend la suivante pour juger
+        fresh = os.path.getmtime(RAG_LOG) > os.path.getmtime(f"{BASE}/rag_ingest.py")
         with open(RAG_LOG) as f:
-            if "Traceback" in f.read():
+            last_run = f.read().rpartition("Ingestion RAG")[2]   # seulement la dernière exécution
+            if fresh and any(w in last_run for w in ("Traceback", "Erreur", "introuvable", "injoignable")):
                 items.append(("warn", "La mémoire IA n'est plus alimentée", "L'envoi du rapport vers AnythingLLM échoue (rag_ingest.log).", "infra"))
     except OSError:
         pass
@@ -196,7 +199,9 @@ def build_home(ctx):
     now = ctx["now"]
     since = now - timedelta(hours=24)
     m = ctx["metrics"]
-    fails, logins = ops._safe(lambda: auth_events(since), ([], []))
+    fails8, logins = ops._safe(lambda: auth_events(now - timedelta(days=8)), ([], []))
+    fails, logins = [x for x in fails8 if x[0] >= since], [x for x in logins if x[0] >= since]
+    usual = (len(fails8) - len(fails)) / 7
     acts   = ops._safe(lambda: decisions(since), [])
     pots   = ops._safe(lambda: honeypot_hits(since), [])
     alerts = ops._safe(lambda: alerts_since(since), [])
@@ -241,8 +246,14 @@ def build_home(ctx):
     else:
         title = "Tout est calme"
     sources = len({ip for _, ip, _ in fails})
+    trend = ""
+    if usual >= 1:
+        ratio = len(fails) / usual
+        trend = ("Le nombre de tentatives est habituel" if 0.75 <= ratio <= 1.33 else
+                 "C'est plus agité que d'habitude" if ratio > 1 else "C'est plus calme que d'habitude") + f" ({len(fails)} tentatives, {usual:.0f} par jour en moyenne). "
     summary = (f"En 24 heures, {_s(sources, 'adresse a', 'adresses ont')} tenté d'entrer en SSH et "
-               f"{_s(len(bans), 'a été bannie', 'ont été bannies')}. "
+               f"{_s(len({a['ip'] for a in bans}), 'a été bannie', 'ont été bannies')}. "
+               + trend
                + (f"{_s(len(logins), 'connexion réussie', 'connexions réussies')} de l'administrateur." if logins else "Aucune connexion réussie."))
 
     def vital(idn, label, value, warn_at, crit_at):
@@ -293,7 +304,7 @@ def build_home(ctx):
   <div class="home-cols">
     <div>
       <section><h2>À traiter</h2>{todo_html}</section>
-      <section><h2>Dernières décisions du SOC</h2>{verdicts}</section>
+      <section><h2>Dernières décisions du SOC</h2>{verdicts}<button class="linkish" onclick="showScreen('decisions')">Voir toutes les décisions</button></section>
     </div>
     <div>
       {ask}

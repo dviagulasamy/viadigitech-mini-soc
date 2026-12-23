@@ -27,13 +27,16 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 - **Ban /24 automatique** : ≥ 3 IPs distinctes d'un bloc /24 en 1h → BAN_SUBNET24
 
 ### Intelligence artificielle
-- **Ollama qwen3.5:2b** : analyses des alertes et des rapports, analyse urgente en mode IR, questions depuis l'accueil
+- **Ollama qwen3.5:2b** : court commentaire dans les alertes et le rapport quotidien, analyse urgente en mode IR, questions depuis l'accueil
 - **L'IA ne décide d'aucun ban** : un petit modèle local bannissait presque tout, une règle fixe l'a remplacé
 - **IA prédictive** (F6) : chaque lundi, analyse patterns de la semaine → tendances, vecteurs émergents, 3 recommandations
-- **Rapport hebdomadaire** (F5) : bilan 7j vs semaine précédente, top IPs géolocalisées, analyse IA
+- **Rapport hebdomadaire** (F5) : bilan 7j vs semaine précédente, réseaux et adresses insistants, chiffres calculés sans IA
 
-### Dashboard (8 écrans)
+### Dashboard (10 écrans)
 - **Accueil** : situation, dernières 24 h, points à traiter, décisions récentes, question à l'IA
+- **Décisions** : journal de 30 jours filtrable, réseaux et pays, export CSV, essai de la règle fixe sans toucher au détecteur
+- **Rapports** : archives des rapports envoyés par mail
+- **Liens directs** : `#decisions`, `#ip=<adresse>`, utilisés par les mails
 - **Santé** : alertes envoyées, prévision disque, ports exposés, certificats, conteneurs arrêtés
 - **Analyses IA** (F19) : Synthèse / Sécurité / Performance / Prédictive
 - **Sécurité, Performance, Chronologie, Infrastructure, Workbench IP**
@@ -50,9 +53,10 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 ### Alertes & rapports
 - **Telegram** : BAN_GEO 🌍, BAN_AUTO 🚨, BAN_TEMP ⚠️, Honeypot 🍯, Low&Slow 🐢, BAN_SUBNET24
 - **Digest Telegram** (F16) : regroupement configurable des alertes Telegram (immédiat ou digest)
-- **Rapport quotidien** (7h) : HTML en thème clair, sujet dynamique par niveau de menace
-- **Rapport hebdomadaire** (vendredi 8h) : bilan, sparkbars, comparatif S-1
-- **Rapport mensuel** (1er du mois) : top /24, comparatif M-1
+- **Modèle de mail commun** : conclusion en titre, graphiques intégrés sans image, version texte, lisible sur mobile
+- **Rapport quotidien** (7h) : points à traiter, activité SSH, état du serveur
+- **Rapport hebdomadaire** (vendredi 8h) : 7 jours complets comparés aux 7 précédents
+- **Rapport mensuel** (1er du mois) : mois écoulé comparé au précédent, réseaux /24
 
 ---
 
@@ -61,8 +65,9 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 | Composant | Rôle |
 |-----------|------|
 | `detector.py` | SOAR core : geo-blocking F14, scoring composite F8, réponse graduée F9, TI F7, low&slow F4, subnet ban, threshold alert F18, digest Telegram F16 |
-| `dashboard.py` | Dashboard HTML — 8 écrans, écran IA F19, workbench sparkline F15, SSE mobile F20, settings geo F14 |
+| `dashboard.py` | Dashboard HTML — 10 écrans, écran IA F19, workbench sparkline F15, SSE mobile F20, settings geo F14 |
 | `dashboard_home.py` | Accueil : situation, points à traiter, décisions |
+| `dashboard_decisions.py` | Écrans Décisions et Rapports |
 | `dashboard_ops.py` | Écran Santé (lecture seule) |
 | `dashboard_theme.py` | Couleurs sombre / clair, typographie |
 | `incidents.py` | Regroupement des événements en incidents |
@@ -73,6 +78,8 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 | `predict_ai.py` | Analyse prédictive IA lundi → last_ai_summary.json["predictive"] |
 | `honeypot.py` | Honeypot TCP port 2222 — ban immédiat (systemd) |
 | `soc_healthcheck.py` | Health-check 30min → badge SOC topbar |
+| `mail_theme.py` | Modèle commun des mails, envoi et archivage |
+| `soc_stats.py` | Lecture dédupliquée de `soc.db` pour les mails et le dashboard |
 | `report.py` | Rapport quotidien HTML |
 | `report_weekly.py` | Rapport hebdomadaire HTML |
 | `report_monthly.py` | Rapport mensuel HTML |
@@ -90,8 +97,9 @@ Elle surveille en continu l'état du serveur, analyse les attaques SSH, bloque l
 viadigitech-mini-soc/
 ├── scripts/
 │   ├── detector.py          # SOAR core — geo-blocking, scoring, TI, low&slow
-│   ├── dashboard.py         # Dashboard — 8 écrans
+│   ├── dashboard.py         # Dashboard — 10 écrans
 │   ├── dashboard_home.py    # Accueil
+│   ├── dashboard_decisions.py # Écrans Décisions et Rapports
 │   ├── dashboard_ops.py     # Écran Santé
 │   ├── dashboard_theme.py   # Thèmes sombre / clair
 │   ├── incidents.py         # Regroupement en incidents
@@ -102,6 +110,8 @@ viadigitech-mini-soc/
 │   ├── honeypot.py          # Honeypot port 2222
 │   ├── soc_healthcheck.py   # Health-check SOC
 │   ├── predict_ai.py        # IA prédictive lundi
+│   ├── mail_theme.py        # Modèle des mails
+│   ├── soc_stats.py         # Statistiques des décisions
 │   ├── report.py            # Rapport quotidien
 │   ├── report_weekly.py     # Rapport hebdomadaire (vendredi 8h)
 │   ├── report_monthly.py    # Rapport mensuel
@@ -190,7 +200,7 @@ sudo systemctl enable --now soc-actions soc-honeypot
 | **Post-Sprint** | Notification bell, digest email configurable, filtres mail par type |
 | **V10.2** | Redirect graph.viadigitech.com, topbar mobile responsive, fix DOM workbench |
 | **V11.0** | Geo-blocking F14, score history F15, digest Telegram F16, SQLite F17, alertes seuil F18, écran IA F19, SSE mobile F20 |
-| **Décembre 2026** | Incidents, nouvel accueil, écran Santé, thèmes revus, qwen3.5:2b, moins de fausses alertes, secrets hors crontab, règle fixe pour la zone grise |
+| **Décembre 2026** | Incidents, nouvel accueil, écran Santé, thèmes revus, qwen3.5:2b, moins de fausses alertes, secrets hors crontab, règle fixe pour la zone grise, mails refaits, écrans Décisions et Rapports |
 
 ---
 
